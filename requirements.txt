@@ -1,0 +1,5 @@
+aiohttp==3.10.11
+beautifulsoup4==4.12.3
+python-dotenv==1.0.1
+telethon>=1.38
+aiogram>=3.13

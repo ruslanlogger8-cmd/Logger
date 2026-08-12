@@ -1,0 +1,5 @@
+[
+  { "id": "day",     "name": "1 день",   "days": 1,  "stars": 100, "ton": 1 },
+  { "id": "month",   "name": "Месяц",    "days": 30, "stars": 300, "ton": 3 },
+  { "id": "forever", "name": "Навсегда", "days": 0,  "stars": 500, "ton": 5 }
+]

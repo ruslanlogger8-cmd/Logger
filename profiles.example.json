@@ -1,0 +1,29 @@
+[
+  {
+    "name": "🔥 Дешёвые до 1000",
+    "thread_id": 2,
+    "min_price": 100,
+    "max_price": 1000,
+    "min_floor_ton": 5
+  },
+  {
+    "name": "💎 Дорогие от 5000",
+    "thread_id": 3,
+    "min_price": 5000,
+    "min_floor_ton": 10
+  },
+  {
+    "name": "🌑 Чёрный фон",
+    "thread_id": 4,
+    "backdrop": "black,onyx",
+    "min_floor_ton": 7
+  },
+  {
+    "name": "🐣 Новички",
+    "thread_id": 5,
+    "owner_gifts": [1, 4],
+    "owner_level": [0, 1],
+    "min_price": 500,
+    "min_floor_ton": 7
+  }
+]
