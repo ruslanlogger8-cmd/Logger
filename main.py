@@ -25,7 +25,26 @@ logging.basicConfig(
 logger = logging.getLogger("main")
 
 # Метка сборки: по ней в логе и в чате видно, какой код реально задеплоен
-VERSION = "01.08 v69 (VIP по 5 TON в час, максимум 3 часа)"
+VERSION = "01.08 v70 (проверки при старте не спамят)"
+
+
+# Проверки при старте шлют сообщения в чат. При перезапуске раз в минуту это
+# превращается в спам, поэтому повторяем их не чаще раза в несколько часов
+STARTUP_CHECK_HOURS = 6
+
+
+def _due(storage, key: str, hours: int = STARTUP_CHECK_HOURS) -> bool:
+    """Пора ли снова гонять проверку. Метку храним там же, где курсоры."""
+    import time
+
+    now = int(time.time())
+    last = storage.get_cursor(key) or 0
+    if now - last < hours * 3600:
+        logger.info("Проверка «%s» уже была недавно, пропускаю", key)
+        return False
+    storage.set_cursor(key, now)
+    return True
+
 
 
 async def run() -> None:
@@ -68,7 +87,8 @@ async def run() -> None:
             storage.close()
             raise RuntimeError(f"Telegram недоступен: {exc}") from exc
         logger.info("Бот @%s на связи, чат %s доступен", username, config.chat_id)
-        await _check_decoration(notifier, emoji)
+        if _due(storage, "check:decoration"):
+            await _check_decoration(notifier, emoji)
 
         owner_checker = None
         userbot = None
@@ -113,7 +133,8 @@ async def run() -> None:
                     await session_lock.release()
                     raise RuntimeError("Режим маркета без userbot невозможен")
 
-        await notifier.send_text(_startup_text(config, emoji, (seen, sent)))
+        if _due(storage, "check:startup", 1):
+            await notifier.send_text(_startup_text(config, emoji, (seen, sent)))
 
         from profiles import load_profiles
 
@@ -123,7 +144,7 @@ async def run() -> None:
             else Path(__file__).resolve().parent / "profiles.json",
             config.profiles_json,
         )
-        if profiles:
+        if profiles and _due(storage, "check:topics"):
             await notifier.send_text(
                 f"{emoji.render('topics')} Профили: "
                 + ", ".join(p.name for p in profiles)
