@@ -114,5 +114,17 @@ class FilterTest(unittest.TestCase):
             self.assertTrue(topic.no_traders, topic.name)
 
 
+
+class OperatorTest(unittest.TestCase):
+    """«Оператор» — витрина магазина: продаёт по цене листинга и первым не идёт."""
+
+    def test_operator_is_a_trader(self) -> None:
+        self.assertTrue(looks_like_trader("Оператор"))
+        self.assertTrue(looks_like_trader("nft_operator"))
+
+    def test_ordinary_names_survive(self) -> None:
+        for name in ("Настя", "Владимир", "Опера", "Оперативник"):
+            self.assertFalse(looks_like_trader(name), name)
+
 if __name__ == "__main__":
     unittest.main()

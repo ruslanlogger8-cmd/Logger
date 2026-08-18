@@ -377,12 +377,13 @@ class ProfileRoutingTest(unittest.TestCase):
             self.assertEqual(topic.owner_gifts_range, (1, 3), topic.name)
             self.assertTrue(topic.first_sale, topic.name)
             self.assertTrue(topic.only_stars, f"{topic.name}: за TON не покупаем")
+            # Платные сообщения — это плата за каждую попытку заговорить
+            self.assertTrue(topic.free_messages, f"{topic.name}: писать бесплатно")
             # Всё остальное снято: каждый лишний фильтр резал поток
             self.assertFalse(topic.russian_only, topic.name)
             self.assertFalse(topic.has_username, topic.name)
             self.assertFalse(topic.new_account, topic.name)
             self.assertFalse(topic.online_now, topic.name)
-            self.assertFalse(topic.free_messages, topic.name)
             self.assertEqual(topic.max_seen_days, 0, topic.name)
             self.assertEqual(topic.max_floor_ratio, 0, topic.name)
 

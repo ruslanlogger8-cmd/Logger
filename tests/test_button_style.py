@@ -51,6 +51,39 @@ class StyleTest(unittest.TestCase):
         self.assertEqual(button_style.STYLE.active, "")
         self.assertFalse(button_style.STYLE.next_variant())
 
+    def test_colour_returns_after_the_timeout(self) -> None:
+        """Разовый сбой не должен гасить цвет до перезапуска — а раньше гасил."""
+        style = button_style.STYLE
+        style.next_variant()
+        self.assertEqual(style.active, "")
+
+        style.fell_back_at -= button_style.RETRY_SECONDS
+        self.assertEqual(style.active, "success")
+        self.assertEqual(style.index, 0)
+
+    def test_colour_stays_off_until_the_timeout(self) -> None:
+        style = button_style.STYLE
+        style.next_variant()
+        style.fell_back_at -= button_style.RETRY_SECONDS / 2
+        self.assertEqual(style.active, "")
+
+    def test_disable_is_forever(self) -> None:
+        """Проверка на старте сказала «нельзя» — пробовать снова нечего."""
+        style = button_style.STYLE
+        style.disable("проверка не прошла")
+
+        self.assertEqual(style.active, "")
+        self.assertTrue(style.exhausted)
+        self.assertEqual(style.fell_back_at, 0.0)
+
+    def test_enable_forgets_the_fallback(self) -> None:
+        style = button_style.STYLE
+        style.next_variant()
+        style.enable()
+
+        self.assertEqual(style.active, "success")
+        self.assertEqual(style.fell_back_at, 0.0)
+
     def test_recognises_telegram_complaint(self) -> None:
         real = "Bad Request: can't parse InlineKeyboardButton: invalid button style specified"
         self.assertTrue(style_rejected(real))
