@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS vip (
     notified    INTEGER NOT NULL DEFAULT 0  -- сказали, что срок вышел
 );
 
+-- Свой текст первого сообщения продавцу: у каждого подписчика свой
+CREATE TABLE IF NOT EXISTS pitch_text (
+    user_id    INTEGER PRIMARY KEY,
+    text       TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_subs_expires ON subscriptions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_known_seen ON known_users(last_seen);
@@ -394,6 +401,126 @@ class SalesStore:
             KnownUser(row["user_id"], row["username"], row["name"]) for row in rows
         ]
 
+    # --- свой текст первого сообщения ---
+
+    def set_pitch(self, user_id: int, text: str) -> None:
+        """Сохранить свой текст. Пустой — вернуться к общему."""
+        text = (text or "").strip()
+        if not text:
+            self.clear_pitch(user_id)
+            return
+        self.conn.execute(
+            "INSERT INTO pitch_text(user_id, text, updated_at) VALUES (?,?,?)"
+            " ON CONFLICT(user_id) DO UPDATE SET text = excluded.text,"
+            " updated_at = excluded.updated_at",
+            (user_id, text, _iso(_utcnow())),
+        )
+        self.conn.commit()
+
+    def get_pitch(self, user_id: int) -> str:
+        """Свой текст подписчика. Пусто — пользуется общим."""
+        row = self.conn.execute(
+            "SELECT text FROM pitch_text WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        return row["text"] if row else ""
+
+    def clear_pitch(self, user_id: int) -> bool:
+        cursor = self.conn.execute(
+            "DELETE FROM pitch_text WHERE user_id = ?", (user_id,)
+        )
+        self.conn.commit()
+        return cursor.rowcount > 0
+
+    # --- копия на случай редеплоя ---
+
+    def export_rows(self, users_limit: int = 40) -> dict:
+        """Что нужно пережить редеплой: подписки, VIP и ники знакомых.
+
+        Заказы не берём: неоплаченный час живёт, а оплаченный уже превратился
+        в подписку. Ключи короткие — выписка целиком идёт одним сообщением.
+        """
+        subs = [
+            {
+                "u": sub.user_id,
+                "e": sub.expires_at.isoformat() if sub.expires_at else None,
+                "t": sub.tariff,
+                "n": sub.username,
+            }
+            for sub in self.active_subscriptions()
+        ]
+        vips = [
+            {
+                "u": vip.user_id,
+                "e": vip.expires_at.isoformat() if vip.expires_at else None,
+                "s": vip.source,
+                "n": vip.username,
+            }
+            for vip in self.vip_holders()
+        ]
+        users = [
+            {"u": user.user_id, "n": user.username, "m": user.name}
+            for user in self.known_users(users_limit)
+        ]
+        return {"subs": subs, "vips": vips, "users": users}
+
+    def import_rows(self, data: dict) -> tuple[int, int]:
+        """Развернуть выписку. Отдаёт, сколько подписок и VIP восстановлено.
+
+        Живую запись не трогаем: у неё срок точнее, чем в копии.
+        """
+        now = _utcnow()
+        subs = vips = 0
+
+        for row in data.get("subs") or []:
+            user_id = _as_id(row.get("u"))
+            expires = _parse(row.get("e"))
+            if user_id is None or (expires is not None and expires <= now):
+                continue
+            if self.get(user_id) is not None:
+                continue
+            self.conn.execute(
+                "INSERT INTO subscriptions(user_id, username, tariff, expires_at,"
+                " created_at, updated_at, kicked, warned) VALUES (?,?,?,?,?,?,0,0)",
+                (
+                    user_id, str(row.get("n") or ""), str(row.get("t") or "manual"),
+                    expires.isoformat() if expires else None, _iso(now), _iso(now),
+                ),
+            )
+            subs += 1
+
+        for row in data.get("vips") or []:
+            user_id = _as_id(row.get("u"))
+            expires = _parse(row.get("e"))
+            if user_id is None or (expires is not None and expires <= now):
+                continue
+            if self.get_vip(user_id) is not None:
+                continue
+            self.conn.execute(
+                "INSERT INTO vip(user_id, username, source, expires_at, granted_at,"
+                " notified) VALUES (?,?,?,?,?,0)",
+                (
+                    user_id, str(row.get("n") or ""), str(row.get("s") or "admin"),
+                    expires.isoformat() if expires else None, _iso(now),
+                ),
+            )
+            vips += 1
+
+        for row in data.get("users") or []:
+            user_id = _as_id(row.get("u"))
+            if user_id is None or self.known_user(user_id) is not None:
+                continue
+            self.remember(user_id, str(row.get("n") or ""), str(row.get("m") or ""))
+
+        self.conn.commit()
+        return subs, vips
+
+    def has_subscribers(self) -> bool:
+        """Есть ли кого терять. Пустая база после редеплоя — повод развернуть копию."""
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM subscriptions"
+        ).fetchone()
+        return bool(row["n"])
+
     # --- заказы ---
 
     def create_order(
@@ -456,6 +583,15 @@ def _utcnow() -> datetime:
 
 def _iso(moment: datetime) -> str:
     return moment.isoformat(timespec="seconds")
+
+
+def _as_id(value) -> int | None:
+    """id из копии: чужой мусор в базу пускать нельзя."""
+    try:
+        user_id = int(value)
+    except (TypeError, ValueError):
+        return None
+    return user_id or None
 
 
 def _parse(value: str | None) -> datetime | None:

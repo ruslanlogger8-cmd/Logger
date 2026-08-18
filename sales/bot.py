@@ -44,6 +44,7 @@ class SalesBot:
         self.claims = ClaimStore(storage_path)
         self.username = ""  # заполняется на старте, нужен для подсказок
         self.awaiting_days: set[int] = set()  # кто вводит свой срок
+        self.awaiting_text: set[int] = set()  # кто меняет текст продавцу
         self.awaiting_admin: dict[int, str] = {}  # админ вводит данные для действия
         # Кому админ сейчас выдаёт доступ: id админа -> (user_id, ник)
         self.pending_grant: dict[int, tuple[int, str]] = {}
@@ -122,10 +123,11 @@ class SalesBot:
         from pitch import pitch_block
 
         signals = self._signals(slug)
+        template = self.store.get_pitch(user_id)
         tail += (
             f"{emoji.render('info')} <b>Что написать продавцу</b> "
             "<i>(нажми, чтобы скопировать)</i>\n"
-            f"{pitch_block(slug)}\n\n"
+            f"{pitch_block(slug, template)}\n\n"
         )
         try:
             await self.bot.send_message(
@@ -133,7 +135,8 @@ class SalesBot:
                 head + source.html_text + tail.rstrip(),
                 parse_mode="HTML",
                 reply_markup=_as_markup(claim_keyboard(
-                    self, slug, seller=(signals or {}).get("seller") or ""
+                    self, slug, seller=(signals or {}).get("seller") or "",
+                    template=template,
                 )),
             )
         except Exception as exc:
@@ -201,6 +204,10 @@ class SalesBot:
         if not chat:
             return False
 
+        if not hasattr(self.store, "export_rows"):
+            logger.warning("Старый sales/store.py — копия подписок не делается")
+            return False
+
         data = self.store.export_rows()
         if not data["subs"] and not data["vips"]:
             return False
@@ -237,6 +244,9 @@ class SalesBot:
 
         chat = self.backup_chat
         if not chat:
+            return 0, 0
+        if not hasattr(self.store, "has_subscribers"):
+            logger.warning("Старый sales/store.py — копию подписок не читаю")
             return 0, 0
         if not force and self.store.has_subscribers():
             return 0, 0  # база жива, копию трогать незачем
@@ -287,7 +297,12 @@ class SalesBot:
             "Бот продаж @%s: тарифов %s, кошелёк %s",
             me.username, len(self.tariffs), self.config.ton_wallet or "не задан",
         )
-        await self.load_backup()
+        try:
+            await self.load_backup()
+        except Exception as exc:
+            # Копия подписок — удобство, а не условие работы. Что бы с ней ни
+            # случилось (нет файла, старая база, нет метода), бот идёт дальше
+            logger.warning("Копию подписок не развернул: %s", exc)
         await asyncio.gather(
             self.dispatcher.start_polling(self.bot, handle_signals=False),
             self.access.run(),
@@ -478,7 +493,9 @@ async def _reply(sender, sales: "SalesBot", text: str, payload: dict) -> None:
     raise last
 
 
-def claim_keyboard(sales: "SalesBot", slug: str, seller: str = "") -> dict:
+def claim_keyboard(
+    sales: "SalesBot", slug: str, seller: str = "", template: str = ""
+) -> dict:
     """Кнопки под карточкой занятого лота: подарок и диалог с продавцом."""
     from pitch import chat_url
 
@@ -487,7 +504,8 @@ def claim_keyboard(sales: "SalesBot", slug: str, seller: str = "") -> dict:
     if seller:
         # Ник знаем — открываем диалог в один тап, с уже вписанным сообщением
         row.append(_button(
-            sales, "messages", f"Написать @{seller}", url=chat_url(seller, slug),
+            sales, "messages", f"Написать @{seller}",
+            url=chat_url(seller, slug, template),
         ))
     return {"inline_keyboard": [row]}
 
@@ -500,6 +518,7 @@ def tariffs_keyboard(tariffs: list[Tariff], sales: "SalesBot" = None) -> dict:
     ]
     rows.append([_button(sales, "clock", "Свой срок", callback_data="custom")])
     rows.append([_button(sales, "taken", "VIP-место", callback_data="vip")])
+    rows.append([_button(sales, "note", "Мой текст", callback_data="text")])
     return {"inline_keyboard": rows}
 
 
@@ -1045,6 +1064,92 @@ async def paid_with_stars(message: Message, sales: SalesBot) -> None:
         await sales._deliver_vip(message.from_user.id, parts[1], "Stars")
         return
     await sales._deliver(message.from_user.id, parts[0], "Stars")
+
+
+# --- свой текст первого сообщения ---
+
+MAX_PITCH_LEN = 600
+
+
+def text_keyboard(sales: "SalesBot", custom: bool) -> dict:
+    rows = [[_button(sales, "note", "Изменить текст", callback_data="text:edit")]]
+    if custom:
+        rows.append([_button(sales, "revoke", "Вернуть стандартный",
+                             callback_data="text:reset")])
+    rows.append([_button(sales, "back", "Назад", callback_data="back")])
+    return {"inline_keyboard": rows}
+
+
+def text_screen(sales: "SalesBot", user_id: int) -> tuple[str, dict]:
+    """Что бот покажет в разделе «Мой текст»."""
+    from pitch import first_message
+
+    custom = sales.store.get_pitch(user_id)
+    # Показываем текст так, как его увидит продавец: со ссылкой на лот
+    body = first_message("Slug-123", custom)
+    head = "Твой текст" if custom else "Сейчас стоит общий текст"
+    return (
+        f"{badge(sales, 'note')} <b>Сообщение продавцу</b>\n\n"
+        f"{head}:\n<pre>{html.escape(body)}</pre>\n"
+        f"{badge(sales, 'info')} <code>{{link}}</code> заменяется ссылкой на подарок",
+        text_keyboard(sales, bool(custom)),
+    )
+
+
+@router.callback_query(F.data == "text")
+async def my_text(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Свой текст первого сообщения — у каждого подписчика свой."""
+    sales.awaiting_text.discard(callback.from_user.id)
+    text, markup = text_screen(sales, callback.from_user.id)
+    await _reply(callback.message.edit_text, sales, text, markup)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "text:edit")
+async def my_text_edit(callback: CallbackQuery, sales: SalesBot) -> None:
+    sales.awaiting_text.add(callback.from_user.id)
+    await callback.message.edit_text(
+        f"{badge(sales, 'note')} <b>Пришли свой текст</b>\n\n"
+        f"Где нужна ссылка на подарок — поставь <code>{{link}}</code>.\n"
+        f"До {MAX_PITCH_LEN} символов.\n\n"
+        "Например:\n"
+        "<pre>Привет\n\n{link}\n\nКакая край цена?</pre>",
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "text:reset")
+async def my_text_reset(callback: CallbackQuery, sales: SalesBot) -> None:
+    sales.awaiting_text.discard(callback.from_user.id)
+    sales.store.clear_pitch(callback.from_user.id)
+    text, markup = text_screen(sales, callback.from_user.id)
+    await _reply(callback.message.edit_text, sales, text, markup)
+    await callback.answer("Вернул стандартный")
+
+
+async def _save_pitch(message: Message, sales: SalesBot, raw: str) -> None:
+    """Сохранить присланный текст. Слишком длинный не берём."""
+    if len(raw) > MAX_PITCH_LEN:
+        await message.answer(
+            f"{badge(sales, 'warn')} Слишком длинно: {len(raw)} символов, "
+            f"можно до {MAX_PITCH_LEN}",
+            parse_mode="HTML",
+        )
+        return
+
+    sales.awaiting_text.discard(message.from_user.id)
+    sales.store.set_pitch(message.from_user.id, raw)
+
+    note = ""
+    if "{link}" not in raw:
+        note = (
+            f"\n{badge(sales, 'warn')} Ссылки на подарок в тексте нет — "
+            f"продавец не поймёт, о каком лоте речь. Добавь <code>{{link}}</code>"
+        )
+    text, markup = text_screen(sales, message.from_user.id)
+    await _reply(message.answer, sales, text + note, markup)
+
 
 
 # --- админка ---
@@ -1791,6 +1896,10 @@ async def text_input(message: Message, sales: SalesBot) -> None:
             f"{badge(sales, 'wallet')} Чем платишь?",
             methods_keyboard(tariff, sales),
         )
+        return
+
+    if user_id in sales.awaiting_text:
+        await _save_pitch(message, sales, (message.text or "").strip())
         return
 
     action = sales.awaiting_admin.get(user_id)
