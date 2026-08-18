@@ -25,7 +25,7 @@ logging.basicConfig(
 logger = logging.getLogger("main")
 
 # Метка сборки: по ней в логе и в чате видно, какой код реально задеплоен
-VERSION = "01.08 v72 (свой текст продавцу у каждого)"
+VERSION = "01.08 v74 (15–20 в личку, VIP не трогает дешёвые темы)"
 
 
 # Проверки при старте шлют сообщения в чат. При перезапуске раз в минуту это
@@ -80,6 +80,14 @@ async def run() -> None:
             claim_mode=config.claim_mode, silent=config.silent,
             offer_discount=config.offer_discount,
         )
+
+        # Личные темы уходят владельцу в личку, а не в группу
+        private_chat = config.private_chat_id or (
+            str(config.admin_ids[0]) if config.admin_ids else ""
+        )
+        notifier.attach_private(private_chat)
+        if private_chat:
+            logger.info("Личные темы шлю в чат %s", private_chat)
 
         try:
             username = await notifier.check()
@@ -194,6 +202,8 @@ async def run() -> None:
 
             sales = SalesBot(config, config.db_path, session)
             sales.attach_emoji(emoji)
+            # Какие темы VIP не забирает — знают профили
+            sales.attach_profiles(profiles)
             # Пока VIP-место занято, карточки в группе идут без ника и ссылки
             notifier.attach_vip(sales.store)
             if userbot is not None:
@@ -268,6 +278,15 @@ async def _check_topics(notifier, profiles, config, emoji) -> None:
     broken = []
     for profile in profiles:
         chat_id = profile.chat_id or config.chat_id
+        if getattr(profile, "private", False):
+            # Личная тема лотов в группу не отдаёт. Чтобы подписчики не гадали,
+            # сломался логгер или нет, пишем в неё один раз при старте
+            await notifier.send_text(
+                f"{emoji.render('diagnose')} <b>{profile.name}</b> — тема в разработке",
+                chat_id=chat_id,
+                thread_id=profile.thread_id,
+            )
+            continue
         ok = await notifier.send_text(
             f"{emoji.render('ok')} <b>{profile.name}</b> — тема на связи",
             chat_id=chat_id,

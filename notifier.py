@@ -100,6 +100,11 @@ class Notifier:
         self.fancy_buttons = True
         self.premium_emoji = True  # уточняется probe() на старте
         self.vip_source = None  # база продаж: занято ли VIP-место
+        self.private_chat_id = ""  # куда уходят лоты личных тем
+
+    def attach_private(self, chat_id) -> None:
+        """Личка владельца: туда идут темы с пометкой private."""
+        self.private_chat_id = str(chat_id or "")
 
     def attach_vip(self, store) -> None:
         """База VIP. Пока место занято, карточка идёт без данных продавца."""
@@ -205,7 +210,18 @@ class Notifier:
     ) -> None:
         from card import build_keyboard, format_card
 
-        vip_until = self.vip_until()
+        # Личная тема: карточка уходит владельцу в личку, а в группу — нет.
+        # Там она полная: ни прятать продавца, ни занимать лот не от кого
+        private = bool(getattr(profile, "private", False)) and self.private_chat_id
+        if getattr(profile, "private", False) and not self.private_chat_id:
+            logger.warning(
+                "Тема «%s» помечена личной, но некуда слать — отправляю в группу",
+                getattr(profile, "name", "?"),
+            )
+
+        # Темы, которые VIP не забирает, идут полными всегда
+        free = bool(getattr(profile, "vip_free", False))
+        vip_until = "" if private or free else self.vip_until()
         text = format_card(
             listing, owner, price_ton, profile,
             emoji=self.emoji, brand=self.brand, timezone=self.timezone,
@@ -213,12 +229,17 @@ class Notifier:
             offer_discount=self.offer_discount, vip_until=vip_until,
         )
         chat_id = getattr(profile, "chat_id", "") or self.chat_id
+        thread_id = getattr(profile, "thread_id", None)
+        if private:
+            chat_id, thread_id = self.private_chat_id, None
+
         await self.send_text(
             text,
             chat_id=chat_id,
-            thread_id=getattr(profile, "thread_id", None),
+            thread_id=thread_id,
             reply_markup=build_keyboard(
-                listing, self.emoji, self.button_text, claim=self.claim_mode,
+                listing, self.emoji, self.button_text,
+                claim=self.claim_mode and not private,
                 seller=getattr(owner, "username", "") or "",
                 vip=bool(vip_until),
             ),

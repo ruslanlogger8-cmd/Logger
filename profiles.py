@@ -43,6 +43,8 @@ class Profile:
     first_sale: bool = False      # у продавца это единственный лот на маркете
     no_traders: bool = False      # отсеять тех, кто сам заявил, что торгует
     stale: bool = False           # тема для лотов, которые давно висят
+    private: bool = False         # лоты этой темы уходят в личку, а не в группу
+    vip_free: bool = False        # тему VIP не забирает: занять может любой
     max_seen_days: int = 0        # заходил не позже N дней назад; 0 — не важно
     online_now: bool = False      # продавец прямо сейчас в сети
     max_floor_ratio: float = 0.0  # цена лота не выше флора × это; 0 — не важно
@@ -286,6 +288,8 @@ def profile_from_dict(data: dict, index: int) -> Profile:
         first_sale=bool(data.get("first_sale", False)),
         no_traders=bool(data.get("no_traders", False)),
         stale=bool(data.get("stale", False)),
+        private=bool(data.get("private", False)),
+        vip_free=bool(data.get("vip_free", False)),
         max_seen_days=int(data.get("max_seen_days", 0)),
         online_now=bool(data.get("online_now", False)),
         max_floor_ratio=float(data.get("max_floor_ratio", 0)),
