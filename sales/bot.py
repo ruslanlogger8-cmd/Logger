@@ -51,6 +51,7 @@ class SalesBot:
         # Кому админ сейчас выдаёт VIP: id админа -> (user_id, ник)
         self.pending_vip: dict[int, tuple[int, str]] = {}
         self.resolver = None  # userbot: только он умеет находить людей по нику
+        self.vip_free_topics: set[str] = set()  # темы, которые VIP не забирает
         self.last_backup = ""  # последняя сохранённая выписка подписок
         self.tariffs = load_tariffs(raw_json=config.tariffs_json)
         self.access = AccessManager(self.bot, config.invite_chat_id, self.store)
@@ -88,6 +89,16 @@ class SalesBot:
 
     def attach_emoji(self, emoji) -> None:
         self._emoji = emoji
+
+    def attach_profiles(self, profiles) -> None:
+        """Темы логгера: из них берём те, что доступны всем даже при VIP."""
+        self.vip_free_topics = {
+            p.name for p in profiles or [] if getattr(p, "vip_free", False)
+        }
+        if self.vip_free_topics:
+            logger.info(
+                "VIP не забирает темы: %s", ", ".join(sorted(self.vip_free_topics))
+            )
 
     def attach_resolver(self, client) -> None:
         """Userbot для поиска по @нику: боту такое Telegram не разрешает."""
@@ -880,7 +891,8 @@ async def claim_lot(callback: CallbackQuery, sales: SalesBot) -> None:
         )
         return
 
-    if vip_blocks(sales, user.id):
+    topic = (sales._signals(slug) or {}).get("profile") or ""
+    if vip_blocks(sales, user.id, topic):
         await callback.answer(
             f"Сейчас лоты только для VIP ({sales.store.vip_until(sales.config.timezone)}).\n"
             f"Взять VIP: @{sales.username}, кнопка «VIP-место»",
@@ -1260,12 +1272,17 @@ async def admin_claims(callback: CallbackQuery, sales: SalesBot) -> None:
     await callback.answer()
 
 
-def vip_blocks(sales: SalesBot, user_id: int) -> bool:
+def vip_blocks(sales: SalesBot, user_id: int, topic: str = "") -> bool:
     """Место занято, а этот человек не VIP — занимать лоты ему нельзя.
+
+    Дешёвые темы VIP не забирает: они остаются общими всегда, иначе обычная
+    подписка на время VIP превращается в пустышку.
 
     Админ занимает всегда: логгер его, и запирать хозяина снаружи бессмысленно.
     """
     if sales.is_admin(user_id):
+        return False
+    if topic and topic in getattr(sales, "vip_free_topics", set()):
         return False
     if not sales.store.vip_holders():
         return False
