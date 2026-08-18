@@ -101,6 +101,7 @@ class Config:
     tariffs_json: str
     invite_chat_id: str
     admin_ids: list[int]
+    backup_chat_id: str
     ton_wallet: str
     ton_api_url: str
     ton_api_key: str
@@ -216,6 +217,8 @@ def load_config() -> Config:
         # Куда пускаем оплативших; пусто — общий CHAT_ID
         invite_chat_id=os.environ.get('INVITE_CHAT_ID', '').strip() or chat_id,
         admin_ids=[int(x) for x in _split(os.environ.get('ADMIN_IDS', '')) if x.lstrip('-').isdigit()],
+        # Куда класть копию подписок. Пусто — в личку первому админу
+        backup_chat_id=os.environ.get('BACKUP_CHAT_ID', '').strip(),
         ton_wallet=os.environ.get('TON_WALLET', '').strip(),
         ton_api_url=os.environ.get('TON_API_URL', '').strip(),
         ton_api_key=os.environ.get('TON_API_KEY', '').strip(),
