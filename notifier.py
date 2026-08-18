@@ -99,6 +99,21 @@ class Notifier:
         # Узнаём на первой же ошибке, умеет ли бот цветные кнопки
         self.fancy_buttons = True
         self.premium_emoji = True  # уточняется probe() на старте
+        self.vip_source = None  # база продаж: занято ли VIP-место
+
+    def attach_vip(self, store) -> None:
+        """База VIP. Пока место занято, карточка идёт без данных продавца."""
+        self.vip_source = store
+
+    def vip_until(self) -> str:
+        """До какого времени VIP-место занято. Пусто — свободно."""
+        if self.vip_source is None:
+            return ""
+        try:
+            return self.vip_source.vip_until(self.timezone)
+        except Exception as exc:  # база занята — карточка важнее
+            logger.warning("Состояние VIP не прочитал: %s", exc)
+            return ""
 
     async def check(self) -> str:
         """Проверка токена и доступа к чату. Кидает RuntimeError с внятной причиной."""
@@ -190,11 +205,12 @@ class Notifier:
     ) -> None:
         from card import build_keyboard, format_card
 
+        vip_until = self.vip_until()
         text = format_card(
             listing, owner, price_ton, profile,
             emoji=self.emoji, brand=self.brand, timezone=self.timezone,
             floor_stars=floor_stars, floor_ton=floor_ton,
-            offer_discount=self.offer_discount,
+            offer_discount=self.offer_discount, vip_until=vip_until,
         )
         chat_id = getattr(profile, "chat_id", "") or self.chat_id
         await self.send_text(
@@ -204,6 +220,7 @@ class Notifier:
             reply_markup=build_keyboard(
                 listing, self.emoji, self.button_text, claim=self.claim_mode,
                 seller=getattr(owner, "username", "") or "",
+                vip=bool(vip_until),
             ),
         )
 
@@ -227,6 +244,8 @@ class Notifier:
         }
         if thread_id is not None:
             payload["message_thread_id"] = thread_id
+        if not (reply_markup or {}).get("inline_keyboard"):
+            reply_markup = None  # пустую клавиатуру Telegram слать незачем
         if reply_markup is not None:
             from card import plain_keyboard
 

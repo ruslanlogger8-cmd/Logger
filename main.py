@@ -25,7 +25,7 @@ logging.basicConfig(
 logger = logging.getLogger("main")
 
 # Метка сборки: по ней в логе и в чате видно, какой код реально задеплоен
-VERSION = "01.08 v66 (список нажавших старт, бесплатные сообщения)"
+VERSION = "01.08 v67 (VIP-место)"
 
 
 async def run() -> None:
@@ -48,8 +48,10 @@ async def run() -> None:
         from button_style import STYLE
         from card import EmojiSet
 
-        if config.button_style:
+        if config.button_style and config.button_style.lower() not in ("off", "0"):
             STYLE.enable("" if config.button_style == "auto" else config.button_style)
+        else:
+            logger.info("BUTTON_STYLE=%s — цветные кнопки выключены", config.button_style)
 
         emoji = EmojiSet.load(raw_json=config.emoji_json)
         notifier = Notifier(
@@ -171,6 +173,8 @@ async def run() -> None:
 
             sales = SalesBot(config, config.db_path, session)
             sales.attach_emoji(emoji)
+            # Пока VIP-место занято, карточки в группе идут без ника и ссылки
+            notifier.attach_vip(sales.store)
             if userbot is not None:
                 # Искать людей по @нику умеет только userbot — боту Telegram
                 # такого не даёт
@@ -209,8 +213,9 @@ async def _check_decoration(notifier, emoji) -> None:
     report = await notifier.probe()
     notifier.premium_emoji = report["emoji"]
     STYLE.icons = report["icon"]
-    if not report["style"] and not STYLE.exhausted:
-        STYLE.next_variant()
+    if not report["style"]:
+        # Telegram сказал «нельзя» — это не разовый сбой, пробовать снова нечего
+        STYLE.disable("Telegram не принял style у этого бота")
 
     logger.info(
         "Оформление: премиум-эмодзи %s, цвет кнопок %s, иконки в кнопках %s",
@@ -283,7 +288,17 @@ async def _heartbeat(market, notifier, emoji, config) -> None:
                 f"\n\n{emoji.render('info')} Чаще всего лоты режет первый пункт "
                 "в списке отсева. Скажи — ослаблю именно его."
             )
+        text += f"\n{emoji.render('button')} Цвет кнопок: {_style_state()}"
         await notifier.send_text(text)
+
+
+def _style_state() -> str:
+    """Цветные ли сейчас кнопки — видно без редеплоя, прямо в отчёте."""
+    from button_style import STYLE
+
+    if STYLE.active:
+        return f"есть ({STYLE.active})"
+    return "нет — Telegram не принял"
 
 
 async def _open_userbot(config, TelegramClient):

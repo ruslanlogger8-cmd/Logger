@@ -10,12 +10,17 @@ Bot API 9.4 ввёл официальное поле `style` со значени
 from __future__ import annotations
 
 import logging
+from time import monotonic
 
 logger = logging.getLogger(__name__)
 
 # (ссылка/меню, занять, занято)
 CANDIDATES = [("primary", "success", "danger")]
 NO_STYLE = ("", "", "")
+
+# Через сколько после отката пробовать цвет заново. Один сбой (сеть, 429,
+# случайный отказ) не должен гасить цвет до перезапуска — а раньше гасил
+RETRY_SECONDS = 30 * 60
 
 # Народные названия и наши старые кандидаты — на официальные значения
 ALIASES = {
@@ -38,23 +43,40 @@ class ButtonStyle:
         self.variants = list(CANDIDATES) if enabled else []
         self.variants.append(NO_STYLE)
         self.index = 0
+        self.fell_back_at = 0.0  # когда откатились с цвета на серые кнопки
         # Иконка в кнопке — отдельная возможность: её Telegram даёт не всем
         self.icons = True
+
+    def _current(self) -> tuple[str, str, str]:
+        """Текущий набор цветов. Откат со временем отменяется сам.
+
+        Раньше первая же ошибка гасила цвет до перезапуска, и разовый сбой
+        стоил оформления на все следующие сутки.
+        """
+        if (
+            self.index
+            and self.fell_back_at
+            and monotonic() - self.fell_back_at >= RETRY_SECONDS
+        ):
+            logger.info("Пробую цветные кнопки снова")
+            self.index = 0
+            self.fell_back_at = 0.0
+        return self.variants[self.index]
 
     @property
     def link(self) -> str:
         """Кнопка-ссылка (и кнопки меню бота)."""
-        return self.variants[self.index][0]
+        return self._current()[0]
 
     @property
     def active(self) -> str:
         """Кнопка «Занять лот»."""
-        return self.variants[self.index][1]
+        return self._current()[1]
 
     @property
     def taken(self) -> str:
         """Кнопка «Лот занят»."""
-        return self.variants[self.index][2]
+        return self._current()[2]
 
     @property
     def exhausted(self) -> bool:
@@ -65,11 +87,25 @@ class ButtonStyle:
         if self.exhausted:
             return False
         self.index += 1
-        if self.active:
-            logger.warning("Пробую стиль кнопок «%s»", self.active)
+        self.fell_back_at = monotonic()
+        if self.variants[self.index][1]:
+            logger.warning("Пробую стиль кнопок «%s»", self.variants[self.index][1])
         else:
-            logger.warning("Цветные кнопки не поддерживаются, шлю обычные")
+            logger.warning(
+                "Цветные кнопки не приняты, шлю обычные. Вернусь к цвету через %s мин.",
+                RETRY_SECONDS // 60,
+            )
         return True
+
+    def disable(self, reason: str = "") -> None:
+        """Выключить цвет насовсем: так отвечает проверка на старте.
+
+        Это не сбой одной отправки, а ответ Telegram «боту нельзя», — повторять
+        через полчаса нечего.
+        """
+        self.index = len(self.variants) - 1
+        self.fell_back_at = 0.0
+        logger.info("Цветные кнопки выключены%s", f": {reason}" if reason else "")
 
     def enable(self, first: str = "") -> None:
         """Включить цвет. `first` — цвет кнопки захвата, если хочется свой."""
@@ -81,6 +117,7 @@ class ButtonStyle:
                 claim = "success"
         self.variants = [(link, claim, taken), NO_STYLE]
         self.index = 0
+        self.fell_back_at = 0.0
         logger.info(
             "Цвет кнопок: ссылка %s, занять %s, занято %s", link, claim, taken
         )

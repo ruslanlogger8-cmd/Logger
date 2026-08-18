@@ -150,22 +150,30 @@ def format_card(
     floor_stars: int | None = None,
     floor_ton: float | None = None,
     offer_discount: float = 0,
+    vip_until: str = "",
 ) -> str:
     """Карточка нарочно короткая: ссылка, ник продавца и минимальная цена.
 
     Всё остальное покупатель выясняет в разговоре, а длинная карточка только
     прячет эти три строки среди двадцати других.
+
+    `vip_until` — VIP-место занято до этого времени. Тогда ни ника, ни ссылки
+    в карточке нет: продавец достаётся только тому, кто занял лот, и получает
+    его данные в личке бота.
     """
     emoji = emoji or EmojiSet(dict(DEFAULT_EMOJI))
     lines: list[str] = []
 
-    title = getattr(profile, "name", "") if profile is not None else "НОВЫЙ ЛИСТИНГ"
-    lines.append(f"{emoji.render('header')} <b>{html.escape(title)}</b>")
+    if vip_until:
+        lines.append(f"{emoji.render('taken')} <b>ЛОГ ДЛЯ VIP</b> · {vip_until}")
+    else:
+        title = getattr(profile, "name", "") if profile is not None else "НОВЫЙ ЛИСТИНГ"
+        lines.append(f"{emoji.render('header')} <b>{html.escape(title)}</b>")
     lines.append("")
 
     lines.append(f"{emoji.render('gift')} <b>{html.escape(listing.title)}</b>")
 
-    seller = _seller_line(listing, owner)
+    seller = "" if vip_until else _seller_line(listing, owner)
     if seller:
         lines.append(f"{emoji.render('seller')} {seller}")
 
@@ -175,7 +183,8 @@ def format_card(
             f"{emoji.render('price')} Минимальная цена: {emoji.stars(floor_stars)}"
         )
 
-    lines.append(listing.url)
+    if not vip_until:
+        lines.append(listing.url)
 
     if brand:
         lines.append("")
@@ -282,26 +291,35 @@ def build_keyboard(
     text: str = "Занять лот",
     claim: bool = False,
     seller: str = "",
+    vip: bool = False,
 ) -> dict:
-    """Кнопки под карточкой: подарок, диалог с продавцом и захват лота."""
+    """Кнопки под карточкой: подарок, диалог с продавцом и захват лота.
+
+    `vip` — VIP-место занято, и наружу не уходит ничего, по чему найдут
+    продавца: ни ссылки на подарок (там виден владелец), ни диалога с ником.
+    Остаётся одна кнопка захвата, и нажать её сможет только держатель VIP.
+    """
     from button_style import STYLE
 
     emoji = emoji or EmojiSet(dict(DEFAULT_EMOJI))
-    gift = _decorate(
-        {"text": "Подарок", "url": listing.url}, emoji, "gift", STYLE.link,
-    )
-    rows = [[gift]]
+    rows: list[list[dict]] = [[]]
+    if not vip:
+        rows[0].append(_decorate(
+            {"text": "Подарок", "url": listing.url}, emoji, "gift", STYLE.link,
+        ))
     if claim:
         rows[0].append(_decorate(
             {"text": text, "callback_data": f"claim:{listing.slug}"},
             emoji, "button", STYLE.active,
         ))
+    if not rows[0]:
+        rows = []
 
     # Ник продавца и так виден в карточке — кнопка просто открывает диалог
     # с готовым сообщением, чтобы не искать человека вручную
     from pitch import chat_url
 
-    url = chat_url(seller, listing.slug)
+    url = "" if vip else chat_url(seller, listing.slug)
     if url:
         rows.append([_decorate(
             {"text": f"Написать @{seller.lstrip('@')}", "url": url},
