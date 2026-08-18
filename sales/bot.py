@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 router = Router()
 TON_POLL_INTERVAL = 30
 VIP_POLL_INTERVAL = 60  # VIP берут на час — сроки проверяем чаще подписок
+BACKUP_INTERVAL = 600   # копия подписок: чаще незачем, реже — жалко потерять
 # Слаг в карточке идёт отдельной строкой в <code>…</code>
 SLUG_RE = re.compile(r"<code>([A-Za-z0-9]+-\d+)</code>")
 
@@ -49,6 +50,7 @@ class SalesBot:
         # Кому админ сейчас выдаёт VIP: id админа -> (user_id, ник)
         self.pending_vip: dict[int, tuple[int, str]] = {}
         self.resolver = None  # userbot: только он умеет находить людей по нику
+        self.last_backup = ""  # последняя сохранённая выписка подписок
         self.tariffs = load_tariffs(raw_json=config.tariffs_json)
         self.access = AccessManager(self.bot, config.invite_chat_id, self.store)
         self.ton = TonWatcher(
@@ -174,6 +176,98 @@ class SalesBot:
                 return custom_tariff(int(days), self.tariffs)
         return None
 
+    # --- копия подписок ---
+
+    @property
+    def backup_chat(self) -> int | str:
+        """Куда класть копию: заданный чат либо личка первого админа."""
+        if self.config.backup_chat_id:
+            return self.config.backup_chat_id
+        return self.config.admin_ids[0] if self.config.admin_ids else 0
+
+    async def save_backup(self, force: bool = False) -> bool:
+        """Закрепить свежую выписку. False — сохранять было нечего или некуда."""
+        from sales.backup import dump
+
+        chat = self.backup_chat
+        if not chat:
+            return False
+
+        data = self.store.export_rows()
+        if not data["subs"] and not data["vips"]:
+            return False
+
+        text = dump(data)
+        if not force and text == self.last_backup:
+            return False  # ничего не изменилось — не мусорим сообщениями
+
+        try:
+            sent = await self.bot.send_message(
+                chat, text, parse_mode="HTML", disable_notification=True
+            )
+            await self.bot.pin_chat_message(
+                chat, sent.message_id, disable_notification=True
+            )
+        except Exception as exc:
+            logger.warning("Копию подписок не сохранил: %s", exc)
+            return False
+
+        self.last_backup = text
+        logger.info(
+            "Копия подписок закреплена: %s подписок, %s VIP",
+            len(data["subs"]), len(data["vips"]),
+        )
+        return True
+
+    async def load_backup(self, force: bool = False) -> tuple[int, int]:
+        """Развернуть копию из закреплённого сообщения. (подписок, VIP)."""
+        from sales.backup import parse
+
+        chat = self.backup_chat
+        if not chat:
+            return 0, 0
+        if not force and self.store.has_subscribers():
+            return 0, 0  # база жива, копию трогать незачем
+
+        try:
+            info = await self.bot.get_chat(chat)
+        except Exception as exc:
+            logger.warning("Копию подписок не прочитал: %s", exc)
+            return 0, 0
+
+        pinned = getattr(info, "pinned_message", None)
+        data = parse(getattr(pinned, "text", "") or "") if pinned else None
+        if not data:
+            logger.info("Копии подписок нет — начинаем с чистой базы")
+            return 0, 0
+
+        subs, vips = self.store.import_rows(data)
+        logger.info("Из копии восстановлено: подписок %s, VIP %s", subs, vips)
+        if subs or vips:
+            self.notify_admins(
+                f"После обновления восстановил подписки: {subs}, VIP: {vips}"
+            )
+        return subs, vips
+
+    def schedule_backup(self) -> None:
+        """Сохранить копию, не задерживая ответ человеку."""
+        asyncio.create_task(self._safe_backup())
+
+    async def _safe_backup(self) -> None:
+        try:
+            await self.save_backup()
+        except Exception as exc:
+            logger.warning("Копию подписок не сохранил: %s", exc)
+
+    async def _watch_backup(self) -> None:
+        """Копия подписок обновляется сама — вспоминать о ней не нужно."""
+        while True:
+            try:
+                await self.save_backup()
+            except Exception as exc:
+                logger.exception("Сохранение подписок сорвалось: %s", exc)
+            await asyncio.sleep(BACKUP_INTERVAL)
+
     async def run(self) -> None:
         me = await self.bot.get_me()
         self.username = me.username or ""
@@ -181,11 +275,13 @@ class SalesBot:
             "Бот продаж @%s: тарифов %s, кошелёк %s",
             me.username, len(self.tariffs), self.config.ton_wallet or "не задан",
         )
+        await self.load_backup()
         await asyncio.gather(
             self.dispatcher.start_polling(self.bot, handle_signals=False),
             self.access.run(),
             self._watch_ton(),
             self._watch_vip(),
+            self._watch_backup(),
         )
 
     async def _watch_ton(self) -> None:
@@ -260,6 +356,7 @@ class SalesBot:
             parse_mode="HTML",
         )
         logger.info("VIP %s: %s (%s)", user_id, plan.id, method)
+        self.schedule_backup()
         note = " (место было занято другим!)" if busy else ""
         self.notify_admins(f"VIP {method}: {user_id}, {plan.name}, {until}{note}")
 
@@ -294,6 +391,7 @@ class SalesBot:
             parse_mode="HTML",
         )
         logger.info("Выдал доступ %s по тарифу %s (%s)", user_id, tariff.id, method)
+        self.schedule_backup()
         self.notify_admins(
             f"Оплата {method}: {user_id}, тариф {tariff.name}"
         )
@@ -557,6 +655,8 @@ async def pay_ton(callback: CallbackQuery, sales: SalesBot) -> None:
 
 def vip_pitch(sales: "SalesBot") -> str:
     """Чем VIP отличается от обычной подписки — коротко и по делу."""
+    from sales.vip import MAX_BUY_HOURS
+
     return (
         f"{badge(sales, 'taken')} <b>VIP-место</b>\n\n"
         f"{badge(sales, 'ok')} Логи в группе идут <b>без ника продавца "
@@ -564,7 +664,7 @@ def vip_pitch(sales: "SalesBot") -> str:
         f"{badge(sales, 'ok')} Занять лот может <b>только VIP</b>\n"
         f"{badge(sales, 'ok')} Ссылка, @ник и кнопка «Написать» приходят "
         f"тебе в личку\n\n"
-        f"{badge(sales, 'info')} Место одно."
+        f"{badge(sales, 'info')} Место одно, дольше {MAX_BUY_HOURS} часов не сдаётся."
     )
 
 
@@ -577,22 +677,7 @@ def vip_keyboard(sales: "SalesBot") -> dict:
                  callback_data=f"vipbuy:{plan.id}")]
         for plan in PLANS
     ]
-    rows.append([_button(sales, "clock", "Свой срок", callback_data="vipcustom")])
     rows.append([_button(sales, "back", "Назад", callback_data="back")])
-    return {"inline_keyboard": rows}
-
-
-def vip_custom_keyboard(sales: "SalesBot") -> dict:
-    """Свой срок: по три кнопки в ряд, на каждой цена."""
-    from sales.vip import CUSTOM_TERMS, price
-
-    buttons = [
-        _button(sales, "clock", f"{label} — {price(hours)[0]} ⭐",
-                callback_data=f"vipbuy:vipc{hours:g}")
-        for label, hours in CUSTOM_TERMS
-    ]
-    rows = [buttons[index:index + 3] for index in range(0, len(buttons), 3)]
-    rows.append([_button(sales, "back", "Назад", callback_data="vip")])
     return {"inline_keyboard": rows}
 
 
@@ -646,16 +731,6 @@ async def _show_vip_menu(callback: CallbackQuery, sales: SalesBot) -> None:
         markup = vip_keyboard(sales)
 
     await _reply(callback.message.edit_text, sales, text, markup)
-
-
-@router.callback_query(F.data == "vipcustom")
-async def vip_custom(callback: CallbackQuery, sales: SalesBot) -> None:
-    await _reply(
-        callback.message.edit_text, sales,
-        f"{badge(sales, 'clock')} <b>На сколько берёшь VIP?</b>",
-        vip_custom_keyboard(sales),
-    )
-    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("vipbuy:"))
@@ -975,6 +1050,7 @@ def admin_keyboard(sales: "SalesBot") -> dict:
         ],
         [_button(sales, "gift", "Занятые лоты", callback_data="a:claims")],
         [_button(sales, "taken", "VIP-место", callback_data="a:vip")],
+        [_button(sales, "note", "Копия подписок", callback_data="a:backup")],
     ]}
 
 
@@ -1077,6 +1153,46 @@ def vip_blocks(sales: SalesBot, user_id: int) -> bool:
     if not sales.store.vip_holders():
         return False
     return not sales.store.is_vip(user_id)
+
+
+def backup_keyboard(sales: "SalesBot") -> dict:
+    return {"inline_keyboard": [
+        [
+            _button(sales, "ok", "Сохранить сейчас", callback_data="a:backup:save"),
+            _button(sales, "grant", "Восстановить", callback_data="a:backup:load"),
+        ],
+        [_button(sales, "back", "Назад", callback_data="a:menu")],
+    ]}
+
+
+@router.callback_query(F.data.startswith("a:backup"))
+async def admin_backup(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Копия подписок: она и разворачивается после обновления логгера."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    what = callback.data.split(":")[2] if callback.data.count(":") > 1 else ""
+    note = ""
+    if what == "save":
+        saved = await sales.save_backup(force=True)
+        note = "\n\nСохранил" if saved else "\n\nСохранять нечего"
+    elif what == "load":
+        subs, vips = await sales.load_backup(force=True)
+        note = f"\n\nВосстановил: подписок {subs}, VIP {vips}"
+
+    data = sales.store.export_rows()
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'note')} <b>Копия подписок</b>\n\n"
+        f"{badge(sales, 'users')} Подписок: <b>{len(data['subs'])}</b>\n"
+        f"{badge(sales, 'taken')} VIP: <b>{len(data['vips'])}</b>\n\n"
+        f"{badge(sales, 'info')} Копия лежит закреплённым сообщением и "
+        f"разворачивается сама, если после обновления база оказалась пустой."
+        f"{note}",
+        backup_keyboard(sales),
+    )
+    await callback.answer()
 
 
 def claim_wait(sales: SalesBot, user_id: int) -> int:
@@ -1293,6 +1409,7 @@ async def admin_pick_revoke(callback: CallbackQuery, sales: SalesBot) -> None:
 
     user_id = int(callback.data.rsplit(":", 1)[1])
     removed = sales.store.revoke(user_id)
+    sales.schedule_backup()
     await sales.access.kick(user_id)
     await _reply(
         callback.message.edit_text, sales,
@@ -1429,6 +1546,7 @@ async def admin_take_vip(callback: CallbackQuery, sales: SalesBot) -> None:
 
     user_id = int(callback.data.rsplit(":", 1)[1])
     removed = sales.store.revoke_vip(user_id)
+    sales.schedule_backup()
     if removed:
         await sales._safe_send(user_id, "VIP-место забрали.")
     await _reply(
@@ -1456,6 +1574,7 @@ async def admin_vip_term(callback: CallbackQuery, sales: SalesBot) -> None:
     hours = float(callback.data.rsplit(":", 1)[1])
     user_id, username = target
     vip = sales.store.grant_vip(user_id, hours, username=username, source="admin")
+    sales.schedule_backup()
     until = vip.until_label(sales.config.timezone)
 
     who = f"@{username}" if username else f"<code>{user_id}</code>"
@@ -1512,6 +1631,7 @@ async def admin_pick_term(callback: CallbackQuery, sales: SalesBot) -> None:
         user_id, "manual", username=username, hours=hours
     )
 
+    sales.schedule_backup()
     who = f"@{username}" if username else f"<code>{user_id}</code>"
     note = await _send_invite(sales, user_id, subscription)
     await _reply(

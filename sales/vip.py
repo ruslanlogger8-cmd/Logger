@@ -11,13 +11,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# Ставки: час и сутки. Остаток часов упирается в цену суток
-HOUR_STARS = 100
-HOUR_TON = 1.0
-DAY_STARS = 500
-DAY_TON = 10.0
+# Ставка за час. Дольше трёх часов место не продаём: чем чаще оно
+# освобождается, тем чаще его покупают заново
+HOUR_STARS = 500
+HOUR_TON = 5.0
 
-MAX_CUSTOM_HOURS = 24 * 30
+MAX_BUY_HOURS = 3
 
 
 @dataclass(frozen=True)
@@ -40,27 +39,15 @@ class VipPlan:
 
 
 def price(hours: float) -> tuple[int, float]:
-    """Цена за срок: часы по 100 ⭐ / 1 TON, сутки по 500 ⭐ / 10 TON.
-
-    Остаток часов упирается в цену суток — иначе 10 часов стоили бы дороже дня.
-    """
-    days, rest = divmod(max(0.0, float(hours)), 24)
-    stars = int(days * DAY_STARS + min(rest * HOUR_STARS, DAY_STARS))
-    ton = round(days * DAY_TON + min(rest * HOUR_TON, DAY_TON), 4)
-    return stars, ton
+    """Цена за срок: 500 ⭐ / 5 TON за час, без скидок за объём."""
+    hours = max(0.0, float(hours))
+    return int(round(hours * HOUR_STARS)), round(hours * HOUR_TON, 4)
 
 
 PLANS: tuple[VipPlan, ...] = (
     VipPlan("vip1h", "1 час", 1, *price(1)),
+    VipPlan("vip2h", "2 часа", 2, *price(2)),
     VipPlan("vip3h", "3 часа", 3, *price(3)),
-    VipPlan("vip1d", "1 день", 24, *price(24)),
-)
-
-# Кнопки своего срока: подпись и часы
-CUSTOM_TERMS: tuple[tuple[str, float], ...] = (
-    ("1 час", 1), ("3 часа", 3), ("6 часов", 6),
-    ("12 часов", 12), ("1 день", 24), ("2 дня", 48),
-    ("3 дня", 72), ("7 дней", 168),
 )
 
 
@@ -99,8 +86,8 @@ def plan_by_id(plan_id: str) -> VipPlan | None:
 
 
 def custom_plan(hours: float) -> VipPlan | None:
-    """Свой срок. None — срок вне разумных границ."""
-    if hours < 1 or hours > MAX_CUSTOM_HOURS:
+    """Свой срок. None — дольше, чем место вообще продаётся."""
+    if hours < 1 or hours > MAX_BUY_HOURS:
         return None
     stars, ton = price(hours)
     return VipPlan(f"vipc{hours:g}", hours_label(hours), hours, stars, ton)
