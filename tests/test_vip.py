@@ -540,3 +540,62 @@ class AdminKeyboardTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VipFreeTopicTest(unittest.TestCase):
+    """Дешёвые темы VIP не забирает: подписка не должна пустеть на его время."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = SalesStore(Path(self.tmp.name) / "sales.db")
+        self.store.grant_vip(7, 1, "держатель")
+
+    def tearDown(self) -> None:
+        self.store.close()
+        self.tmp.cleanup()
+
+    def _sales(self, free=("0 – 5 TON", "5 – 10 TON", "Девочки")) -> SimpleNamespace:
+        from sales.bot import SalesBot
+
+        sales = SimpleNamespace(
+            store=self.store, vip_free_topics=set(free),
+            config=SimpleNamespace(admin_ids=[], timezone="Europe/Moscow"),
+        )
+        sales.is_admin = lambda user_id: SalesBot.is_admin(sales, user_id)
+        return sales
+
+    def test_cheap_topic_stays_open(self) -> None:
+        from sales.bot import vip_blocks
+
+        self.assertFalse(vip_blocks(self._sales(), 5, "0 – 5 TON"))
+        self.assertFalse(vip_blocks(self._sales(), 5, "5 – 10 TON"))
+
+    def test_girls_topic_stays_open(self) -> None:
+        from sales.bot import vip_blocks
+
+        self.assertFalse(vip_blocks(self._sales(), 5, "Девочки"))
+
+    def test_expensive_topic_is_taken_by_vip(self) -> None:
+        from sales.bot import vip_blocks
+
+        self.assertTrue(vip_blocks(self._sales(), 5, "20 – 50 TON"))
+
+    def test_unknown_topic_falls_under_vip(self) -> None:
+        """Тему лота не прочитали — считаем платной, VIP её забирает."""
+        from sales.bot import vip_blocks
+
+        self.assertTrue(vip_blocks(self._sales(), 5, ""))
+
+    def test_profiles_fill_the_list(self) -> None:
+        from pathlib import Path as _Path
+
+        from profiles import load_profiles
+        from sales.bot import SalesBot
+
+        sales = SimpleNamespace(vip_free_topics=set())
+        profiles = load_profiles(_Path(__file__).resolve().parents[1] / "profiles.json")
+        SalesBot.attach_profiles(sales, profiles)
+
+        self.assertEqual(
+            sales.vip_free_topics, {"Девочки", "0 – 5 TON", "5 – 10 TON"}
+        )
