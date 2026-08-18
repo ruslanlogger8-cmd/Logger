@@ -187,7 +187,11 @@ class SalesBot:
 
     async def save_backup(self, force: bool = False) -> bool:
         """Закрепить свежую выписку. False — сохранять было нечего или некуда."""
-        from sales.backup import dump
+        try:
+            from sales.backup import dump
+        except ImportError:  # файл не залили — это не повод ронять логгер
+            logger.warning("Нет sales/backup.py — копия подписок не делается")
+            return False
 
         chat = self.backup_chat
         if not chat:
@@ -221,7 +225,11 @@ class SalesBot:
 
     async def load_backup(self, force: bool = False) -> tuple[int, int]:
         """Развернуть копию из закреплённого сообщения. (подписок, VIP)."""
-        from sales.backup import parse
+        try:
+            from sales.backup import parse
+        except ImportError:
+            logger.warning("Нет sales/backup.py — копию подписок не читаю")
+            return 0, 0
 
         chat = self.backup_chat
         if not chat:
