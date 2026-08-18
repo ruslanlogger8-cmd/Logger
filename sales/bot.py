@@ -181,9 +181,13 @@ class SalesBot:
     @property
     def backup_chat(self) -> int | str:
         """Куда класть копию: заданный чат либо личка первого админа."""
-        if self.config.backup_chat_id:
-            return self.config.backup_chat_id
-        return self.config.admin_ids[0] if self.config.admin_ids else 0
+        # getattr, а не точка: config со старой сборки этого поля не знает,
+        # и падать из-за него логгеру незачем
+        chat = getattr(self.config, "backup_chat_id", "")
+        if chat:
+            return chat
+        admins = getattr(self.config, "admin_ids", None) or []
+        return admins[0] if admins else 0
 
     async def save_backup(self, force: bool = False) -> bool:
         """Закрепить свежую выписку. False — сохранять было нечего или некуда."""
