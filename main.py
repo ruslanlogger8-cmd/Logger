@@ -25,7 +25,7 @@ logging.basicConfig(
 logger = logging.getLogger("main")
 
 # Метка сборки: по ней в логе и в чате видно, какой код реально задеплоен
-VERSION = "01.08 v67 (VIP-место)"
+VERSION = "01.08 v69 (VIP по 5 TON в час, максимум 3 часа)"
 
 
 async def run() -> None:
@@ -113,7 +113,7 @@ async def run() -> None:
                     await session_lock.release()
                     raise RuntimeError("Режим маркета без userbot невозможен")
 
-        await notifier.send_text(_startup_text(config, emoji))
+        await notifier.send_text(_startup_text(config, emoji, (seen, sent)))
 
         from profiles import load_profiles
 
@@ -351,7 +351,27 @@ async def _connect_userbot(userbot) -> str | None:
     return None
 
 
-def _startup_text(config, emoji=None) -> str:
+def _storage_line(config, counts=None, emoji=None) -> str:
+    """Где база и жива ли она — по этой строке видно, подключён ли том.
+
+    Без тома диск контейнера пересоздаётся при каждом деплое: подписки спасает
+    копия, а история разосланных лотов теряется, и старые NFT уходят в чат
+    заново. Спрашивать об этом логи неудобно — пишем прямо в чат.
+    """
+    import os
+
+    volume = os.environ.get("RAILWAY_VOLUME_MOUNT_PATH", "")
+    seen = counts[0] if counts else 0
+    mark = emoji.render("ok" if volume else "warn") if emoji else ""
+
+    where = f"том {volume}" if volume else "диск контейнера (пропадёт при деплое)"
+    line = f"{mark} База: {where}, лотов известно {seen}".strip()
+    if not volume:
+        line += "\nПодключи Volume на /data, иначе старые лоты зальются заново"
+    return line
+
+
+def _startup_text(config, emoji=None, counts=None) -> str:
     from card import EmojiSet
 
     emoji = emoji or EmojiSet.load()
@@ -372,6 +392,7 @@ def _startup_text(config, emoji=None) -> str:
         text += f"\nКоллекция от {config.min_floor_stars} {star} (floor)"
     elif config.min_floor_ton > 0:
         text += f"\nКоллекция от {config.min_floor_ton:g} TON"
+    text += "\n" + _storage_line(config, counts, emoji)
     if config.owner_filter or config.market_mode:
         gifts_min, gifts_max = config.owner_gifts_range
         level_min, level_max = config.owner_level_range
