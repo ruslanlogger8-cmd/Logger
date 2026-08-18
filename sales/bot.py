@@ -6,6 +6,7 @@ import html
 import logging
 import re
 from contextlib import suppress
+from time import monotonic
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
@@ -27,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 router = Router()
 TON_POLL_INTERVAL = 30
+VIP_POLL_INTERVAL = 60  # VIP берут на час — сроки проверяем чаще подписок
 # Слаг в карточке идёт отдельной строкой в <code>…</code>
 SLUG_RE = re.compile(r"<code>([A-Za-z0-9]+-\d+)</code>")
 
@@ -44,6 +46,8 @@ class SalesBot:
         self.awaiting_admin: dict[int, str] = {}  # админ вводит данные для действия
         # Кому админ сейчас выдаёт доступ: id админа -> (user_id, ник)
         self.pending_grant: dict[int, tuple[int, str]] = {}
+        # Кому админ сейчас выдаёт VIP: id админа -> (user_id, ник)
+        self.pending_vip: dict[int, tuple[int, str]] = {}
         self.resolver = None  # userbot: только он умеет находить людей по нику
         self.tariffs = load_tariffs(raw_json=config.tariffs_json)
         self.access = AccessManager(self.bot, config.invite_chat_id, self.store)
@@ -55,8 +59,25 @@ class SalesBot:
         )
         self.dispatcher["sales"] = self
         self.dispatcher.include_router(router)
-        # Синие кнопки с премиум-иконками; после первого отказа — обычные
-        self.fancy_menu = True
+        # Синие кнопки с премиум-иконками; после отказа — обычные, но не навсегда
+        self._fancy_off_at = 0.0
+
+    @property
+    def fancy_menu(self) -> bool:
+        """Оформлять ли кнопки меню. Откат после отказа сам сходит на нет.
+
+        Разовый отказ Telegram раньше гасил оформление до перезапуска — и цвет
+        пропадал у всего бота из-за одной неудачной отправки.
+        """
+        from button_style import RETRY_SECONDS
+
+        if self._fancy_off_at and monotonic() - self._fancy_off_at >= RETRY_SECONDS:
+            self._fancy_off_at = 0.0
+        return not self._fancy_off_at
+
+    @fancy_menu.setter
+    def fancy_menu(self, value: bool) -> None:
+        self._fancy_off_at = 0.0 if value else monotonic()
 
     @property
     def emoji(self):
@@ -164,6 +185,7 @@ class SalesBot:
             self.dispatcher.start_polling(self.bot, handle_signals=False),
             self.access.run(),
             self._watch_ton(),
+            self._watch_vip(),
         )
 
     async def _watch_ton(self) -> None:
@@ -180,10 +202,66 @@ class SalesBot:
                         continue
                     if not self.store.mark_paid(order.code):
                         continue  # кто-то уже закрыл заказ
-                    await self._deliver(order.user_id, order.tariff, "TON")
+                    from sales.vip import is_vip_plan
+
+                    if is_vip_plan(order.tariff):
+                        await self._deliver_vip(order.user_id, order.tariff, "TON")
+                    else:
+                        await self._deliver(order.user_id, order.tariff, "TON")
             except Exception as exc:
                 logger.exception("Проверка TON сорвалась: %s", exc)
             await asyncio.sleep(TON_POLL_INTERVAL)
+
+    async def _watch_vip(self) -> None:
+        """Сроки VIP короткие, поэтому смотрим их отдельно от подписок."""
+        while True:
+            try:
+                for vip in self.store.expired_vip():
+                    self.store.mark_vip_notified(vip.user_id)
+                    logger.info("VIP закончился у %s", vip.user_id)
+                    await self._safe_send(
+                        vip.user_id,
+                        "VIP-место освободилось — твоё время вышло. "
+                        "Взять снова: /start",
+                    )
+            except Exception as exc:
+                logger.exception("Проверка VIP сорвалась: %s", exc)
+            await asyncio.sleep(VIP_POLL_INTERVAL)
+
+    async def _deliver_vip(self, user_id: int, plan_id: str, method: str) -> None:
+        """Оплачен VIP: выдаём место и говорим, до какого времени оно занято."""
+        from sales.vip import plan_by_id
+
+        plan = plan_by_id(plan_id)
+        if plan is None:
+            logger.error("Оплачен неизвестный VIP %s", plan_id)
+            return
+
+        # Место одно, но за деньги его никому не отдаём обратно: если пока шла
+        # оплата место занял другой, VIP всё равно выдаём — звёзды не вернуть
+        busy = [vip for vip in self.store.vip_holders() if vip.user_id != user_id]
+        known = self.store.known_user(user_id)
+        username = known.username if known else ""
+
+        vip = self.store.grant_vip(
+            user_id, plan.hours, username=username, source=method.lower()
+        )
+        until = vip.until_label(self.config.timezone)
+
+        from card import EmojiSet
+
+        emoji = self.emoji or EmojiSet.load()
+        await self._safe_send(
+            user_id,
+            f"{emoji.render('taken')} <b>VIP-место твоё {until}</b>\n\n"
+            f"{emoji.render('ok')} Логи в группе идут без ника и без ссылки\n"
+            f"{emoji.render('ok')} Занять лот можешь только ты\n"
+            f"{emoji.render('ok')} Данные продавца придут сюда, в личку",
+            parse_mode="HTML",
+        )
+        logger.info("VIP %s: %s (%s)", user_id, plan.id, method)
+        note = " (место было занято другим!)" if busy else ""
+        self.notify_admins(f"VIP {method}: {user_id}, {plan.name}, {until}{note}")
 
     async def _deliver(self, user_id: int, tariff_id: str, method: str) -> None:
         """Продлеваем подписку и шлём ссылку на вход."""
@@ -224,9 +302,9 @@ class SalesBot:
         for admin in self.config.admin_ids:
             asyncio.create_task(self._safe_send(admin, text))
 
-    async def _safe_send(self, chat_id: int, text: str) -> None:
+    async def _safe_send(self, chat_id: int, text: str, **fields) -> None:
         try:
-            await self.bot.send_message(chat_id, text)
+            await self.bot.send_message(chat_id, text, **fields)
         except Exception:
             pass
 
@@ -311,6 +389,7 @@ def tariffs_keyboard(tariffs: list[Tariff], sales: "SalesBot" = None) -> dict:
         for tariff in tariffs
     ]
     rows.append([_button(sales, "clock", "Свой срок", callback_data="custom")])
+    rows.append([_button(sales, "taken", "VIP-место", callback_data="vip")])
     return {"inline_keyboard": rows}
 
 
@@ -473,6 +552,202 @@ async def pay_ton(callback: CallbackQuery, sales: SalesBot) -> None:
     await callback.answer()
 
 
+# --- VIP-место ---
+
+
+def vip_pitch(sales: "SalesBot") -> str:
+    """Чем VIP отличается от обычной подписки — коротко и по делу."""
+    return (
+        f"{badge(sales, 'taken')} <b>VIP-место</b>\n\n"
+        f"{badge(sales, 'ok')} Логи в группе идут <b>без ника продавца "
+        f"и без ссылки</b>\n"
+        f"{badge(sales, 'ok')} Занять лот может <b>только VIP</b>\n"
+        f"{badge(sales, 'ok')} Ссылка, @ник и кнопка «Написать» приходят "
+        f"тебе в личку\n\n"
+        f"{badge(sales, 'info')} Место одно."
+    )
+
+
+def vip_keyboard(sales: "SalesBot") -> dict:
+    """Сроки VIP кнопками с ценой."""
+    from sales.vip import PLANS
+
+    rows = [
+        [_button(sales, "star", f"{plan.name} — {plan.price_label()}",
+                 callback_data=f"vipbuy:{plan.id}")]
+        for plan in PLANS
+    ]
+    rows.append([_button(sales, "clock", "Свой срок", callback_data="vipcustom")])
+    rows.append([_button(sales, "back", "Назад", callback_data="back")])
+    return {"inline_keyboard": rows}
+
+
+def vip_custom_keyboard(sales: "SalesBot") -> dict:
+    """Свой срок: по три кнопки в ряд, на каждой цена."""
+    from sales.vip import CUSTOM_TERMS, price
+
+    buttons = [
+        _button(sales, "clock", f"{label} — {price(hours)[0]} ⭐",
+                callback_data=f"vipbuy:vipc{hours:g}")
+        for label, hours in CUSTOM_TERMS
+    ]
+    rows = [buttons[index:index + 3] for index in range(0, len(buttons), 3)]
+    rows.append([_button(sales, "back", "Назад", callback_data="vip")])
+    return {"inline_keyboard": rows}
+
+
+def vip_methods_keyboard(plan, sales: "SalesBot" = None) -> dict:
+    rows = []
+    if plan.stars:
+        rows.append([_button(sales, "star", f"{plan.stars} Stars",
+                             callback_data=f"vipstars:{plan.id}")])
+    if plan.ton:
+        rows.append([_button(sales, "ton", f"{plan.ton:g} TON",
+                             callback_data=f"vipton:{plan.id}")])
+    rows.append([_button(sales, "back", "Назад", callback_data="vip")])
+    return {"inline_keyboard": rows}
+
+
+def vip_taken_keyboard(sales: "SalesBot") -> dict:
+    return {"inline_keyboard": [
+        [_button(sales, "clock", "Обновить", callback_data="vip")],
+        [_button(sales, "back", "Назад", callback_data="back")],
+    ]}
+
+
+@router.callback_query(F.data == "vip")
+async def vip_menu(callback: CallbackQuery, sales: SalesBot) -> None:
+    await _show_vip_menu(callback, sales)
+    await callback.answer()
+
+
+async def _show_vip_menu(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Место свободно — показываем цены. Занято — до какого времени."""
+    user_id = callback.from_user.id
+    mine = sales.store.get_vip(user_id)
+    text = vip_pitch(sales)
+
+    if mine is not None and mine.active():
+        text += (
+            f"\n\n{badge(sales, 'party')} <b>Место твоё "
+            f"{mine.until_label(sales.config.timezone)}</b>\n"
+            "Можно продлить — время сложится."
+        )
+        markup = vip_keyboard(sales)
+    elif sales.store.vip_holders():
+        text += (
+            f"\n\n{badge(sales, 'warn')} <b>Занято "
+            f"{sales.store.vip_until(sales.config.timezone)}</b>\n"
+            "Освободится — сможешь взять."
+        )
+        markup = vip_taken_keyboard(sales)
+    else:
+        text += f" Сейчас <b>свободно</b>.\n\n{badge(sales, 'price')} Выбери срок:"
+        markup = vip_keyboard(sales)
+
+    await _reply(callback.message.edit_text, sales, text, markup)
+
+
+@router.callback_query(F.data == "vipcustom")
+async def vip_custom(callback: CallbackQuery, sales: SalesBot) -> None:
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'clock')} <b>На сколько берёшь VIP?</b>",
+        vip_custom_keyboard(sales),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("vipbuy:"))
+async def vip_choose_method(callback: CallbackQuery, sales: SalesBot) -> None:
+    from sales.vip import plan_by_id
+
+    plan = plan_by_id(callback.data.split(":", 1)[1])
+    if plan is None:
+        await callback.answer("Такого срока нет", show_alert=True)
+        return
+
+    busy = await _vip_busy(callback, sales)
+    if busy:
+        return
+
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'taken')} <b>VIP — {html.escape(plan.name)}</b>\n"
+        f"{badge(sales, 'price')} Цена: {plan.price_label(emoji_set(sales))}\n\n"
+        f"{badge(sales, 'wallet')} Чем платишь?",
+        vip_methods_keyboard(plan, sales),
+    )
+    await callback.answer()
+
+
+async def _vip_busy(callback: CallbackQuery, sales: SalesBot) -> bool:
+    """Место занято кем-то другим — покупать нечего. True — показали отказ."""
+    if sales.store.is_vip(callback.from_user.id):
+        return False  # свой VIP можно продлевать
+    if not sales.store.vip_holders():
+        return False
+    await callback.answer(
+        f"VIP-место занято {sales.store.vip_until(sales.config.timezone)}",
+        show_alert=True,
+    )
+    await _show_vip_menu(callback, sales)
+    return True
+
+
+@router.callback_query(F.data.startswith("vipstars:"))
+async def vip_pay_stars(callback: CallbackQuery, sales: SalesBot) -> None:
+    from sales.vip import plan_by_id
+
+    plan = plan_by_id(callback.data.split(":", 1)[1])
+    if plan is None or not plan.stars:
+        await callback.answer("Оплата звёздами недоступна", show_alert=True)
+        return
+    if await _vip_busy(callback, sales):
+        return
+
+    await callback.message.answer_invoice(
+        title=f"VIP-место: {plan.name}",
+        description="Логи только для тебя: ник и ссылка на продавца — в личке",
+        payload=f"vip:{plan.id}:{callback.from_user.id}",
+        currency="XTR",
+        prices=[LabeledPrice(label=f"VIP {plan.name}", amount=plan.stars)],
+        provider_token="",  # для Stars токен провайдера не нужен
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("vipton:"))
+async def vip_pay_ton(callback: CallbackQuery, sales: SalesBot) -> None:
+    from sales.vip import plan_by_id
+
+    plan = plan_by_id(callback.data.split(":", 1)[1])
+    if plan is None or not plan.ton:
+        await callback.answer("Оплата в TON недоступна", show_alert=True)
+        return
+    if not sales.config.ton_wallet:
+        await callback.answer("Кошелёк не настроен", show_alert=True)
+        return
+    if await _vip_busy(callback, sales):
+        return
+
+    order = sales.store.create_order(
+        callback.from_user.id, plan.id, "ton", plan.ton
+    )
+    await callback.message.edit_text(
+        f"{badge(sales, 'ton')} <b>VIP — {html.escape(plan.name)}</b>"
+        f" — {plan.ton:g} TON\n\n"
+        f"{badge(sales, 'wallet')} Кошелёк:\n"
+        f"<code>{html.escape(sales.config.ton_wallet)}</code>\n\n"
+        f"{badge(sales, 'note')} Комментарий к переводу (обязательно):\n"
+        f"<code>{order.code}</code>\n\n"
+        f"{badge(sales, 'warn')} Без комментария платёж не найдётся.\n"
+        f"{badge(sales, 'clock')} Проверяю каждые 30 секунд, заказ действует час.",
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
 @router.callback_query(F.data == "taken")
 async def already_taken(callback: CallbackQuery, sales: SalesBot) -> None:
     claim = sales.claims.get(_slug_from_text(callback.message))
@@ -495,6 +770,14 @@ async def claim_lot(callback: CallbackQuery, sales: SalesBot) -> None:
         await callback.answer(
             "Занимать лоты можно с активной подпиской.\n"
             f"Оформить: @{sales.username}",
+            show_alert=True,
+        )
+        return
+
+    if vip_blocks(sales, user.id):
+        await callback.answer(
+            f"Сейчас лоты только для VIP ({sales.store.vip_until(sales.config.timezone)}).\n"
+            f"Взять VIP: @{sales.username}, кнопка «VIP-место»",
             show_alert=True,
         )
         return
@@ -670,8 +953,11 @@ async def pre_checkout(query: PreCheckoutQuery) -> None:
 @router.message(F.successful_payment)
 async def paid_with_stars(message: Message, sales: SalesBot) -> None:
     payload = message.successful_payment.invoice_payload
-    tariff_id = payload.split(":", 1)[0]
-    await sales._deliver(message.from_user.id, tariff_id, "Stars")
+    parts = payload.split(":")
+    if parts[0] == "vip":
+        await sales._deliver_vip(message.from_user.id, parts[1], "Stars")
+        return
+    await sales._deliver(message.from_user.id, parts[0], "Stars")
 
 
 # --- админка ---
@@ -688,6 +974,7 @@ def admin_keyboard(sales: "SalesBot") -> dict:
             _button(sales, "revoke", "Забрать доступ", callback_data="a:revoke"),
         ],
         [_button(sales, "gift", "Занятые лоты", callback_data="a:claims")],
+        [_button(sales, "taken", "VIP-место", callback_data="a:vip")],
     ]}
 
 
@@ -780,6 +1067,18 @@ async def admin_claims(callback: CallbackQuery, sales: SalesBot) -> None:
     await callback.answer()
 
 
+def vip_blocks(sales: SalesBot, user_id: int) -> bool:
+    """Место занято, а этот человек не VIP — занимать лоты ему нельзя.
+
+    Админ занимает всегда: логгер его, и запирать хозяина снаружи бессмысленно.
+    """
+    if sales.is_admin(user_id):
+        return False
+    if not sales.store.vip_holders():
+        return False
+    return not sales.store.is_vip(user_id)
+
+
 def claim_wait(sales: SalesBot, user_id: int) -> int:
     """Сколько секунд ждать до следующего захвата. 0 — можно сейчас.
 
@@ -802,10 +1101,10 @@ TERMS: tuple[tuple[str, float], ...] = (
 )
 
 
-def terms_keyboard(sales: "SalesBot") -> dict:
-    """Сроки подписки кнопками — по три в ряд."""
+def terms_keyboard(sales: "SalesBot", prefix: str = "a:term") -> dict:
+    """Сроки кнопками — по три в ряд. Те же сроки годятся и подписке, и VIP."""
     buttons = [
-        _button(sales, "clock", label, callback_data=f"a:term:{hours:g}")
+        _button(sales, "clock", label, callback_data=f"{prefix}:{hours:g}")
         for label, hours in TERMS
     ]
     rows = [buttons[index:index + 3] for index in range(0, len(buttons), 3)]
@@ -821,6 +1120,7 @@ async def admin_menu(callback: CallbackQuery, sales: SalesBot) -> None:
 
     sales.awaiting_admin.pop(callback.from_user.id, None)
     sales.pending_grant.pop(callback.from_user.id, None)
+    sales.pending_vip.pop(callback.from_user.id, None)
     await _reply(
         callback.message.edit_text, sales,
         f"{badge(sales, 'admin')} <b>Панель управления</b>",
@@ -830,9 +1130,15 @@ async def admin_menu(callback: CallbackQuery, sales: SalesBot) -> None:
 
 
 # Кнопка «выбрать человека» отдаёт его id самим Telegram — ни ника, ни цифр
-# вводить не нужно. Номер запроса разный у выдачи и отзыва, чтобы не путать
+# вводить не нужно. Номер запроса свой у каждого действия, чтобы не путать
 REQUEST_GRANT = 1
 REQUEST_REVOKE = 2
+REQUEST_VIP = 3
+
+REQUEST_IDS = {"grant": REQUEST_GRANT, "revoke": REQUEST_REVOKE,
+               "vipgive": REQUEST_VIP}
+PICKER_LABELS = {"grant": "Выбрать человека", "revoke": "Выбрать, у кого забрать",
+                 "vipgive": "Выбрать, кому VIP"}
 
 
 def picker_keyboard(action: str):
@@ -843,8 +1149,8 @@ def picker_keyboard(action: str):
         ReplyKeyboardMarkup,
     )
 
-    request_id = REQUEST_GRANT if action == "grant" else REQUEST_REVOKE
-    label = "Выбрать человека" if action == "grant" else "Выбрать, у кого забрать"
+    request_id = REQUEST_IDS.get(action, REQUEST_REVOKE)
+    label = PICKER_LABELS.get(action, "Выбрать человека")
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(
             text=label,
@@ -864,13 +1170,21 @@ def picker_keyboard(action: str):
 # Сколько человек показывать на одной странице списка
 PAGE_SIZE = 8
 
+# Какой кнопкой отзовётся выбранный человек — своя для каждого действия
+PICK_PREFIX = {
+    "grant": "a:who",
+    "revoke": "a:unwho",
+    "vipgive": "a:vipwho",
+    "viptake": "a:vipunwho",
+}
+
 
 def people_keyboard(sales: "SalesBot", people: list, action: str, page: int = 0) -> dict:
     """Список людей кнопками: на кнопке ник, id никто не набирает.
 
     Выдаём тем, кто уже нажал /start, — только им бот может написать ссылку.
     """
-    pick = "a:who" if action == "grant" else "a:unwho"
+    pick = PICK_PREFIX.get(action, "a:who")
     start = max(0, page) * PAGE_SIZE
     rows = [
         [_button(sales, "user", label, callback_data=f"{pick}:{user_id}")]
@@ -887,8 +1201,10 @@ def people_keyboard(sales: "SalesBot", people: list, action: str, page: int = 0)
     if nav:
         rows.append(nav)
 
-    rows.append([_button(sales, "search", "Другой человек",
-                         callback_data=f"a:find:{action}")])
+    if action in ("grant", "vipgive"):
+        # Забрать можно только у того, кто есть в списке, а выдать — кому угодно
+        rows.append([_button(sales, "search", "Другой человек",
+                             callback_data=f"a:find:{action}")])
     rows.append([_button(sales, "back", "Отмена", callback_data="a:menu")])
     return {"inline_keyboard": rows}
 
@@ -985,6 +1301,177 @@ async def admin_pick_revoke(callback: CallbackQuery, sales: SalesBot) -> None:
         admin_keyboard(sales),
     )
     await callback.answer("Готово")
+
+
+def vip_candidates(sales: "SalesBot") -> list[tuple[int, str]]:
+    """У кого забрать VIP: действующие держатели."""
+    return [
+        (vip.user_id, f"{vip.mention} — {vip.left_label()}")
+        for vip in sales.store.vip_holders()
+    ]
+
+
+def admin_vip_keyboard(sales: "SalesBot") -> dict:
+    return {"inline_keyboard": [
+        [
+            _button(sales, "grant", "Выдать VIP", callback_data="a:vipgive"),
+            _button(sales, "revoke", "Забрать VIP", callback_data="a:viptake"),
+        ],
+        [_button(sales, "back", "Назад", callback_data="a:menu")],
+    ]}
+
+
+@router.callback_query(F.data == "a:vip")
+async def admin_vip(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Кто держит VIP-место и до какого времени."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    holders = sales.store.vip_holders()
+    if holders:
+        body = "\n".join(
+            f"{html.escape(vip.mention)} — "
+            f"{vip.until_label(sales.config.timezone)} ({vip.left_label()})"
+            for vip in holders
+        )
+    else:
+        body = "Место свободно"
+
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'taken')} <b>VIP-место</b>\n\n{body}",
+        admin_vip_keyboard(sales),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("a:vipgive"))
+async def admin_ask_vip(callback: CallbackQuery, sales: SalesBot) -> None:
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    sales.awaiting_admin.pop(callback.from_user.id, None)
+    people = grant_candidates(sales)
+    if not people:
+        await _reply(
+            callback.message.edit_text, sales,
+            f"{badge(sales, 'taken')} <b>Кому выдать VIP?</b>\n\n"
+            "Боту ещё никто не писал. Пусть человек нажмёт /start.",
+            {"inline_keyboard": [
+                [_button(sales, "search", "Другой человек",
+                         callback_data="a:find:vipgive")],
+                [_button(sales, "back", "Отмена", callback_data="a:menu")],
+            ]},
+        )
+        await callback.answer()
+        return
+
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'taken')} <b>Кому выдать VIP?</b>",
+        people_keyboard(sales, people, "vipgive", _page(callback.data)),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("a:viptake"))
+async def admin_ask_vip_revoke(callback: CallbackQuery, sales: SalesBot) -> None:
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    people = vip_candidates(sales)
+    if not people:
+        await _reply(
+            callback.message.edit_text, sales,
+            f"{badge(sales, 'taken')} <b>VIP-место свободно</b>",
+            admin_vip_keyboard(sales),
+        )
+        await callback.answer()
+        return
+
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'revoke')} <b>У кого забрать VIP?</b>",
+        people_keyboard(sales, people, "viptake", _page(callback.data)),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("a:vipwho:"))
+async def admin_pick_vip(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Человек выбран — спрашиваем, на сколько давать VIP."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    user_id = int(callback.data.rsplit(":", 1)[1])
+    known = sales.store.known_user(user_id)
+    username = known.username if known else ""
+    sales.pending_vip[callback.from_user.id] = (user_id, username)
+
+    who = f"@{html.escape(username)}" if username else f"<code>{user_id}</code>"
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'taken')} <b>{who}</b>\n\nНа сколько выдать VIP?",
+        terms_keyboard(sales, "a:vipterm"),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("a:vipunwho:"))
+async def admin_take_vip(callback: CallbackQuery, sales: SalesBot) -> None:
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    user_id = int(callback.data.rsplit(":", 1)[1])
+    removed = sales.store.revoke_vip(user_id)
+    if removed:
+        await sales._safe_send(user_id, "VIP-место забрали.")
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'ok' if removed else 'warn')} <code>{user_id}</code> — "
+        + ("VIP забран" if removed else "VIP у него и не было"),
+        admin_vip_keyboard(sales),
+    )
+    await callback.answer("Готово")
+
+
+@router.callback_query(F.data.startswith("a:vipterm:"))
+async def admin_vip_term(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Срок выбран — выдаём VIP. Занятость места админа не держит."""
+    admin = callback.from_user.id
+    if not sales.is_admin(admin):
+        await callback.answer()
+        return
+
+    target = sales.pending_vip.pop(admin, None)
+    if target is None:
+        await callback.answer("Кому выдавать — забылось, начни заново", show_alert=True)
+        return
+
+    hours = float(callback.data.rsplit(":", 1)[1])
+    user_id, username = target
+    vip = sales.store.grant_vip(user_id, hours, username=username, source="admin")
+    until = vip.until_label(sales.config.timezone)
+
+    who = f"@{username}" if username else f"<code>{user_id}</code>"
+    await sales._safe_send(
+        user_id,
+        f"{badge(sales, 'taken')} <b>VIP-место твоё {until}</b>\n\n"
+        f"{badge(sales, 'ok')} Логи в группе идут без ника и без ссылки\n"
+        f"{badge(sales, 'ok')} Занять лот можешь только ты",
+        parse_mode="HTML",
+    )
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'ok')} {who} — VIP <b>{until}</b>",
+        admin_vip_keyboard(sales),
+    )
+    await callback.answer("Выдано")
 
 
 @router.callback_query(F.data.startswith("a:find:"))
@@ -1193,7 +1680,11 @@ async def admin_picked_user(message: Message, sales: SalesBot) -> None:
         return
 
     picked = users[0]
-    action = "grant" if shared.request_id == REQUEST_GRANT else "revoke"
+    action = next(
+        (name for name, request in REQUEST_IDS.items()
+         if request == shared.request_id),
+        "revoke",
+    )
     await _apply_admin_target(
         message, sales, action,
         int(picked.user_id), getattr(picked, "username", "") or "",
@@ -1252,13 +1743,18 @@ async def _apply_admin_target(
         return
 
     # Срок выбирается кнопкой, а не вводится числом
-    sales.pending_grant[message.from_user.id] = (user_id, username)
+    vip = action == "vipgive"
+    if vip:
+        sales.pending_vip[message.from_user.id] = (user_id, username)
+    else:
+        sales.pending_grant[message.from_user.id] = (user_id, username)
     await message.answer(
-        f"{badge(sales, 'grant')} <b>{who}</b>", parse_mode="HTML",
+        f"{badge(sales, 'taken' if vip else 'grant')} <b>{who}</b>",
+        parse_mode="HTML",
         reply_markup=ReplyKeyboardRemove(),
     )
     await _reply(
         message.answer, sales,
-        "На сколько выдать доступ?",
-        terms_keyboard(sales),
+        "На сколько выдать VIP?" if vip else "На сколько выдать доступ?",
+        terms_keyboard(sales, "a:vipterm" if vip else "a:term"),
     )

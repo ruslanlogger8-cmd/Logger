@@ -38,9 +38,21 @@ CREATE TABLE IF NOT EXISTS known_users (
     last_seen   TEXT NOT NULL
 );
 
+-- VIP-место: пока оно занято, логи идут без данных продавца и занять лот
+-- может только держатель. Место одно, но админ волен выдать его нескольким
+CREATE TABLE IF NOT EXISTS vip (
+    user_id     INTEGER PRIMARY KEY,
+    username    TEXT NOT NULL DEFAULT '',
+    source      TEXT NOT NULL DEFAULT '',   -- stars | ton | admin
+    expires_at  TEXT,                       -- NULL = навсегда, только от админа
+    granted_at  TEXT NOT NULL,
+    notified    INTEGER NOT NULL DEFAULT 0  -- сказали, что срок вышел
+);
+
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_subs_expires ON subscriptions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_known_seen ON known_users(last_seen);
+CREATE INDEX IF NOT EXISTS idx_vip_expires ON vip(expires_at);
 """
 
 
@@ -75,6 +87,57 @@ class Subscription:
         if seconds >= 86400:
             return f"{-(-seconds // 86400):.0f} дн."
         return f"{-(-seconds // 3600):.0f} ч."
+
+
+@dataclass(frozen=True)
+class Vip:
+    """Держатель VIP-места."""
+
+    user_id: int
+    username: str
+    source: str
+    expires_at: datetime | None
+
+    @property
+    def forever(self) -> bool:
+        return self.expires_at is None
+
+    def active(self, now: datetime | None = None) -> bool:
+        return self.forever or self.expires_at > (now or _utcnow())
+
+    @property
+    def mention(self) -> str:
+        return f"@{self.username}" if self.username else str(self.user_id)
+
+    def until_label(self, timezone_name: str = "Europe/Moscow") -> str:
+        """«до 10:00 МСК». На завтрашний срок добавляем дату, иначе непонятно."""
+        if self.forever:
+            return "бессрочно"
+
+        from zoneinfo import ZoneInfo
+
+        try:
+            tz = ZoneInfo(timezone_name)
+        except Exception:  # неизвестная зона не должна ломать сообщение
+            tz = ZoneInfo("UTC")
+
+        local = self.expires_at.astimezone(tz)
+        mark = "МСК" if timezone_name == "Europe/Moscow" else ""
+        stamp = local.strftime("%H:%M")
+        if local.date() != _utcnow().astimezone(tz).date():
+            stamp = local.strftime("%d.%m %H:%M")
+        return f"до {stamp} {mark}".strip()
+
+    def left_label(self) -> str:
+        """Сколько осталось. Округляем вверх — как у подписки."""
+        if self.forever:
+            return "бессрочно"
+        seconds = (self.expires_at - _utcnow()).total_seconds()
+        if seconds <= 0:
+            return "истёк"
+        if seconds >= 3600:
+            return f"{-(-seconds // 3600):.0f} ч."
+        return f"{-(-seconds // 60):.0f} мин."
 
 
 @dataclass(frozen=True)
@@ -207,6 +270,96 @@ class SalesStore:
         )
         self.conn.commit()
 
+    # --- VIP-место ---
+
+    def grant_vip(
+        self, user_id: int, hours: float = 0, username: str = "", source: str = "admin"
+    ) -> Vip:
+        """Выдать или продлить VIP. Продление считается от текущего окончания.
+
+        Нулевой срок — бессрочно: так же, как у подписки.
+        """
+        current = self.get_vip(user_id)
+        now = _utcnow()
+
+        span = timedelta(hours=max(0.0, hours))
+        if span.total_seconds() <= 0:
+            expires = None
+        else:
+            base = now
+            if current and not current.forever and current.expires_at > now:
+                base = current.expires_at
+            expires = base + span
+            if current and current.forever:
+                expires = None  # бессрочный не сокращаем
+
+        self.conn.execute(
+            "INSERT INTO vip(user_id, username, source, expires_at, granted_at,"
+            " notified) VALUES (?,?,?,?,?,0) ON CONFLICT(user_id) DO UPDATE SET"
+            # продление без ника не должно стирать уже известный
+            " username = CASE WHEN excluded.username <> '' THEN excluded.username"
+            " ELSE vip.username END, source = excluded.source,"
+            " expires_at = excluded.expires_at, notified = 0",
+            (
+                user_id, username, source,
+                expires.isoformat() if expires else None,
+                _iso(now),
+            ),
+        )
+        self.conn.commit()
+        return self.get_vip(user_id)
+
+    def get_vip(self, user_id: int) -> Vip | None:
+        row = self.conn.execute(
+            "SELECT * FROM vip WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        return _to_vip(row) if row else None
+
+    def revoke_vip(self, user_id: int) -> bool:
+        cursor = self.conn.execute("DELETE FROM vip WHERE user_id = ?", (user_id,))
+        self.conn.commit()
+        return cursor.rowcount > 0
+
+    def vip_holders(self) -> list[Vip]:
+        """Действующие держатели. Пустой список — место свободно."""
+        rows = self.conn.execute(
+            "SELECT * FROM vip WHERE expires_at IS NULL OR expires_at > ?"
+            " ORDER BY expires_at IS NULL DESC, expires_at",
+            (_iso(_utcnow()),),
+        ).fetchall()
+        return [_to_vip(row) for row in rows]
+
+    def is_vip(self, user_id: int) -> bool:
+        vip = self.get_vip(user_id)
+        return bool(vip and vip.active())
+
+    def vip_until(self, timezone_name: str = "Europe/Moscow") -> str:
+        """До какого времени место занято. Пусто — свободно.
+
+        Берём самый поздний срок: место освободится, когда выйдет последний.
+        """
+        holders = self.vip_holders()
+        if not holders:
+            return ""
+        if any(vip.forever for vip in holders):
+            return "бессрочно"
+        return max(holders, key=lambda v: v.expires_at).until_label(timezone_name)
+
+    def expired_vip(self) -> list[Vip]:
+        """Истёкшие, кому ещё не сказали."""
+        rows = self.conn.execute(
+            "SELECT * FROM vip WHERE expires_at IS NOT NULL AND expires_at <= ?"
+            " AND notified = 0",
+            (_iso(_utcnow()),),
+        ).fetchall()
+        return [_to_vip(row) for row in rows]
+
+    def mark_vip_notified(self, user_id: int) -> None:
+        self.conn.execute(
+            "UPDATE vip SET notified = 1 WHERE user_id = ?", (user_id,)
+        )
+        self.conn.commit()
+
     # --- кто писал боту ---
 
     def remember(self, user_id: int, username: str = "", name: str = "") -> None:
@@ -220,6 +373,15 @@ class SalesStore:
             (user_id, username or "", name or "", now, now),
         )
         self.conn.commit()
+
+    def known_user(self, user_id: int) -> KnownUser | None:
+        row = self.conn.execute(
+            "SELECT user_id, username, name FROM known_users WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return KnownUser(row["user_id"], row["username"], row["name"])
 
     def known_users(self, limit: int = 100) -> list[KnownUser]:
         """Кто писал боту, свежие первыми."""
@@ -310,6 +472,15 @@ def _to_subscription(row: sqlite3.Row) -> Subscription:
         tariff=row["tariff"],
         expires_at=_parse(row["expires_at"]),
         kicked=bool(row["kicked"]),
+    )
+
+
+def _to_vip(row: sqlite3.Row) -> Vip:
+    return Vip(
+        user_id=row["user_id"],
+        username=row["username"],
+        source=row["source"],
+        expires_at=_parse(row["expires_at"]),
     )
 
 
