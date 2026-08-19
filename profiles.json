@@ -18,7 +18,8 @@
     "first_sale": true,
     "no_traders": true,
     "free_messages": true,
-    "vip_free": true
+    "vip_free": true,
+    "private": false
   },
   {
     "name": "0 – 5 TON",
@@ -42,7 +43,8 @@
     "first_sale": true,
     "no_traders": true,
     "free_messages": true,
-    "vip_free": true
+    "vip_free": true,
+    "private": false
   },
   {
     "name": "5 – 10 TON",
@@ -66,7 +68,8 @@
     "first_sale": true,
     "no_traders": true,
     "free_messages": true,
-    "vip_free": true
+    "vip_free": true,
+    "private": false
   },
   {
     "name": "10 – 15 TON",
@@ -89,7 +92,8 @@
     ],
     "first_sale": true,
     "no_traders": true,
-    "free_messages": true
+    "free_messages": true,
+    "private": true
   },
   {
     "name": "15 – 20 TON",
@@ -113,7 +117,7 @@
     "first_sale": true,
     "no_traders": true,
     "free_messages": true,
-    "private": true
+    "private": false
   },
   {
     "name": "20 – 50 TON",
@@ -136,7 +140,8 @@
     ],
     "first_sale": true,
     "no_traders": true,
-    "free_messages": true
+    "free_messages": true,
+    "private": false
   },
   {
     "name": "50+ TON",
@@ -159,7 +164,8 @@
     ],
     "first_sale": true,
     "no_traders": true,
-    "free_messages": true
+    "free_messages": true,
+    "private": false
   },
   {
     "name": "Долго висят",
@@ -169,6 +175,7 @@
     "emoji_id": "",
     "only_stars": true,
     "stale": true,
-    "free_messages": true
+    "free_messages": true,
+    "private": false
   }
 ]
