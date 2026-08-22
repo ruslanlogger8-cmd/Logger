@@ -20,7 +20,13 @@
       3
     ],
     "first_sale": true,
-    "no_traders": true
+    "no_traders": true,
+    "mirror": [
+      {
+        "chat_id": "-1004461644286",
+        "thread_id": 3
+      }
+    ]
   },
   {
     "name": "20 – 50 TON",
@@ -43,6 +49,12 @@
       3
     ],
     "first_sale": true,
-    "no_traders": true
+    "no_traders": true,
+    "mirror": [
+      {
+        "chat_id": "-1004461644286",
+        "thread_id": 2957
+      }
+    ]
   }
 ]

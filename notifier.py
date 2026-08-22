@@ -233,17 +233,27 @@ class Notifier:
         if private:
             chat_id, thread_id = self.private_chat_id, None
 
+        markup = build_keyboard(
+            listing, self.emoji, self.button_text,
+            claim=self.claim_mode and not private,
+            seller=getattr(owner, "username", "") or "",
+            vip=bool(vip_until),
+        )
         await self.send_text(
-            text,
-            chat_id=chat_id,
-            thread_id=thread_id,
-            reply_markup=build_keyboard(
-                listing, self.emoji, self.button_text,
-                claim=self.claim_mode and not private,
+            text, chat_id=chat_id, thread_id=thread_id, reply_markup=markup
+        )
+
+        # Копии в другие чаты: та же находка, тот же вид. Кнопка захвата в
+        # копиях не нужна — лот один, занять его можно только в основной теме
+        for extra_chat, extra_thread in getattr(profile, "mirror", ()) or ():
+            copy = build_keyboard(
+                listing, self.emoji, self.button_text, claim=False,
                 seller=getattr(owner, "username", "") or "",
                 vip=bool(vip_until),
-            ),
-        )
+            )
+            await self.send_text(
+                text, chat_id=extra_chat, thread_id=extra_thread, reply_markup=copy
+            )
 
     async def send_text(
         self,

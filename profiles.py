@@ -45,6 +45,8 @@ class Profile:
     stale: bool = False           # тема для лотов, которые давно висят
     private: bool = False         # лоты этой темы уходят в личку, а не в группу
     vip_free: bool = False        # тему VIP не забирает: занять может любой
+    # Копии карточки: та же находка уходит ещё и сюда, (чат, тема)
+    mirror: tuple[tuple[str, int | None], ...] = ()
     max_seen_days: int = 0        # заходил не позже N дней назад; 0 — не важно
     online_now: bool = False      # продавец прямо сейчас в сети
     max_floor_ratio: float = 0.0  # цена лота не выше флора × это; 0 — не важно
@@ -290,11 +292,29 @@ def profile_from_dict(data: dict, index: int) -> Profile:
         stale=bool(data.get("stale", False)),
         private=bool(data.get("private", False)),
         vip_free=bool(data.get("vip_free", False)),
+        mirror=_mirror(data.get("mirror")),
         max_seen_days=int(data.get("max_seen_days", 0)),
         online_now=bool(data.get("online_now", False)),
         max_floor_ratio=float(data.get("max_floor_ratio", 0)),
         max_offer_stars=int(data.get("max_offer_stars", 0)),
     )
+
+
+def _mirror(raw) -> tuple[tuple[str, int | None], ...]:
+    """Куда ещё слать ту же карточку: список из {chat_id, thread_id}."""
+    if not isinstance(raw, list):
+        return ()
+
+    targets = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        chat = str(item.get("chat_id", "") or "").strip()
+        if not chat:
+            continue
+        thread = item.get("thread_id")
+        targets.append((chat, int(thread) if thread else None))
+    return tuple(targets)
 
 
 def load_profiles(path: Path, raw_json: str = "") -> list[Profile]:
