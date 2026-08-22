@@ -243,16 +243,11 @@ class Notifier:
             text, chat_id=chat_id, thread_id=thread_id, reply_markup=markup
         )
 
-        # Копии в другие чаты: та же находка, тот же вид. Кнопка захвата в
-        # копиях не нужна — лот один, занять его можно только в основной теме
+        # Копии в другие чаты: та же находка и та же кнопка захвата. Лот один,
+        # и займёт его тот, кто нажал первым: второму бот ответит «уже занят»
         for extra_chat, extra_thread in getattr(profile, "mirror", ()) or ():
-            copy = build_keyboard(
-                listing, self.emoji, self.button_text, claim=False,
-                seller=getattr(owner, "username", "") or "",
-                vip=bool(vip_until),
-            )
             await self.send_text(
-                text, chat_id=extra_chat, thread_id=extra_thread, reply_markup=copy
+                text, chat_id=extra_chat, thread_id=extra_thread, reply_markup=markup
             )
 
     async def send_text(
