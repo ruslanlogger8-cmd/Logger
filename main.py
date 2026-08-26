@@ -25,7 +25,7 @@ logging.basicConfig(
 logger = logging.getLogger("main")
 
 # Метка сборки: по ней в логе и в чате видно, какой код реально задеплоен
-VERSION = "01.08 v74 (15–20 в личку, VIP не трогает дешёвые темы)"
+VERSION = "01.08 v80 (новая группа, две ценовые темы)"
 
 
 # Проверки при старте шлют сообщения в чат. При перезапуске раз в минуту это
@@ -279,14 +279,7 @@ async def _check_topics(notifier, profiles, config, emoji) -> None:
     for profile in profiles:
         chat_id = profile.chat_id or config.chat_id
         if getattr(profile, "private", False):
-            # Личная тема лотов в группу не отдаёт. Чтобы подписчики не гадали,
-            # сломался логгер или нет, пишем в неё один раз при старте
-            await notifier.send_text(
-                f"{emoji.render('diagnose')} <b>{profile.name}</b> — тема в разработке",
-                chat_id=chat_id,
-                thread_id=profile.thread_id,
-            )
-            continue
+            continue  # личная тема в группу не пишет вообще ничего
         ok = await notifier.send_text(
             f"{emoji.render('ok')} <b>{profile.name}</b> — тема на связи",
             chat_id=chat_id,
