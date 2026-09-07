@@ -96,7 +96,6 @@ class Config:
     claim_mode: bool
     claim_limit: int
     claim_window: int
-    claim_chat_ids: list[str]  # группы, где занимать лоты может любой участник
     sales_mode: bool
     sales_bot_token: str
     tariffs_json: str
@@ -213,9 +212,6 @@ def load_config() -> Config:
         claim_mode=os.environ.get('CLAIM_MODE', '0') == '1',
         claim_limit=int(os.environ.get('CLAIM_LIMIT', 3)),
         claim_window=int(os.environ.get('CLAIM_WINDOW', 300)),
-        # Группы, где лот занимает любой участник, без подписки.
-        # Пусто — берём чаты логгера: общий CHAT_ID и чаты профилей
-        claim_chat_ids=_split(os.environ.get('CLAIM_CHAT_IDS', '')),
         sales_mode=os.environ.get('SALES_MODE', '0') == '1',
         sales_bot_token=os.environ.get('SALES_BOT_TOKEN', '').strip(),
         tariffs_json=os.environ.get('TARIFFS', ''),

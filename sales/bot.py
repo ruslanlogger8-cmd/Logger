@@ -52,17 +52,6 @@ class SalesBot:
         self.pending_vip: dict[int, tuple[int, str]] = {}
         self.resolver = None  # userbot: только он умеет находить людей по нику
         self.vip_free_topics: set[str] = set()  # темы, которые VIP не забирает
-        # Чаты, где лот занимает любой участник, без подписки: общий CHAT_ID,
-        # чаты профилей (их добавит attach_profiles) и заданные вручную
-        self.claim_chats: set[str] = {
-            str(chat).strip()
-            for chat in [
-                config.chat_id,
-                getattr(config, "invite_chat_id", ""),
-                *(getattr(config, "claim_chat_ids", None) or []),
-            ]
-            if str(chat).strip()
-        }
         self.last_backup = ""  # последняя сохранённая выписка подписок
         self.tariffs = load_tariffs(raw_json=config.tariffs_json)
         self.access = AccessManager(self.bot, config.invite_chat_id, self.store)
@@ -102,25 +91,10 @@ class SalesBot:
         self._emoji = emoji
 
     def attach_profiles(self, profiles) -> None:
-        """Темы логгера: из них берём те, что доступны всем даже при VIP,
-        и чаты, где карточки видит вся группа."""
+        """Темы логгера: из них берём те, что доступны всем даже при VIP."""
         self.vip_free_topics = {
             p.name for p in profiles or [] if getattr(p, "vip_free", False)
         }
-        chats = getattr(self, "claim_chats", None)
-        if chats is None:  # сборка без чатов в конфиге — начинаем с пустого списка
-            chats = self.claim_chats = set()
-        for profile in profiles or []:
-            chat = str(getattr(profile, "chat_id", "") or "").strip()
-            if chat:
-                chats.add(chat)
-            for mirror_chat, _thread in getattr(profile, "mirror", ()) or ():
-                if str(mirror_chat).strip():
-                    chats.add(str(mirror_chat).strip())
-        logger.info(
-            "Лоты может занять любой участник чатов: %s",
-            ", ".join(sorted(chats)) or "—",
-        )
         if self.vip_free_topics:
             logger.info(
                 "VIP не забирает темы: %s", ", ".join(sorted(self.vip_free_topics))
@@ -204,29 +178,6 @@ class SalesBot:
             return True
         subscription = self.store.get(user_id)
         return bool(subscription and subscription.active())
-
-    async def is_chat_member(self, chat_id, user_id: int) -> bool:
-        """Состоит ли человек в чате. Telegram недоступен — считаем, что да:
-        кнопку он нажал внутри этого чата, отказывать из-за сбоя незачем."""
-        try:
-            member = await self.bot.get_chat_member(chat_id=chat_id, user_id=user_id)
-        except Exception as exc:
-            logger.info("Не проверил участие %s в %s: %s", user_id, chat_id, exc)
-            return True
-        status = getattr(member.status, "value", member.status)
-        if status in {"creator", "administrator", "member"}:
-            return True
-        if status == "restricted":  # в чате, но с ограничениями — всё ещё участник
-            return bool(getattr(member, "is_member", False))
-        return False
-
-    async def can_claim(self, user_id: int, chat_id) -> bool:
-        """Занимать лот может подписчик, админ и любой участник группы логгера."""
-        if self.has_access(user_id):
-            return True
-        if str(chat_id) not in self.claim_chats:
-            return False
-        return await self.is_chat_member(chat_id, user_id)
 
     def tariff_by_id(self, tariff_id: str) -> Tariff | None:
         """Обычный тариф либо свой срок вида custom14."""
@@ -930,14 +881,6 @@ async def claim_lot(callback: CallbackQuery, sales: SalesBot) -> None:
     if taken is not None:
         await callback.answer(f"Уже занят: {taken.mention}", show_alert=True)
         await _mark_taken(callback, sales, taken)
-        return
-
-    if not await sales.can_claim(user.id, callback.message.chat.id):
-        await callback.answer(
-            "Занимать лоты можно с активной подпиской.\n"
-            f"Оформить: @{sales.username}",
-            show_alert=True,
-        )
         return
 
     topic = (sales._signals(slug) or {}).get("profile") or ""
