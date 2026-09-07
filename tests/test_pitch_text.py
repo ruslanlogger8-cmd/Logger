@@ -22,7 +22,7 @@ class TemplateTest(unittest.TestCase):
 
     def test_empty_falls_back_to_default(self) -> None:
         self.assertEqual(first_message("Gift-1"), first_message("Gift-1", "   "))
-        self.assertIn("Какая край цена", first_message("Gift-1"))
+        self.assertIn("продаешь нфт", first_message("Gift-1"))
 
     def test_text_without_link_is_allowed(self) -> None:
         self.assertEqual(first_message("Gift-1", "Продашь?"), "Продашь?")
@@ -93,7 +93,7 @@ class ScreenTest(unittest.TestCase):
         text, markup = self._screen()
         data = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
 
-        self.assertIn("Какая край цена", text)
+        self.assertIn("продаешь нфт", text)
         self.assertIn("text:edit", data)
         self.assertNotIn("text:reset", data, "сбрасывать нечего")
 

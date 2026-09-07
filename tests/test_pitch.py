@@ -15,9 +15,14 @@ class MessageTest(unittest.TestCase):
     def setUp(self) -> None:
         os.environ.pop("PITCH_TEXT", None)
 
-    def test_link_points_at_this_lot(self) -> None:
-        """У продавца бывает несколько подарков — ссылка снимает вопрос, о каком речь."""
+    def test_default_text(self) -> None:
+        """Стандартный текст без ссылки: ссылку покупатель добавит через {link}."""
         text = first_message("LunarSnake-123")
+        self.assertEqual(text, "Привет, продаешь нфт? Предложу хорошую цену")
+
+    def test_link_points_at_this_lot(self) -> None:
+        """У продавца бывает несколько подарков — {link} снимает вопрос, о каком речь."""
+        text = first_message("LunarSnake-123", "Привет\n\n{link}\n\nКакая край цена?")
         self.assertEqual(
             text, "Привет\n\nhttps://t.me/nft/LunarSnake-123\n\nКакая край цена?"
         )
@@ -35,13 +40,12 @@ class MessageTest(unittest.TestCase):
 
     def test_empty_setting_falls_back(self) -> None:
         with mock.patch.dict(os.environ, {"PITCH_TEXT": "   "}):
-            self.assertIn("Какая край цена?", first_message("A-1"))
+            self.assertIn("продаешь нфт?", first_message("A-1"))
 
     def test_chat_url_carries_the_message(self) -> None:
         url = chat_url("@nastya", "A-1")
         self.assertTrue(url.startswith("https://t.me/nastya?text="), url)
         self.assertIn("%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82", url, "текст вписан")
-        self.assertIn("A-1", url, "ссылка на лот тоже")
         self.assertNotIn(" ", url, "пробелы должны быть закодированы")
 
     def test_chat_url_without_username(self) -> None:
