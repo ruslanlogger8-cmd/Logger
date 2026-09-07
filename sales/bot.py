@@ -56,7 +56,11 @@ class SalesBot:
         # чаты профилей (их добавит attach_profiles) и заданные вручную
         self.claim_chats: set[str] = {
             str(chat).strip()
-            for chat in [config.chat_id, *(getattr(config, "claim_chat_ids", None) or [])]
+            for chat in [
+                config.chat_id,
+                getattr(config, "invite_chat_id", ""),
+                *(getattr(config, "claim_chat_ids", None) or []),
+            ]
             if str(chat).strip()
         }
         self.last_backup = ""  # последняя сохранённая выписка подписок
