@@ -190,7 +190,8 @@ def load_config() -> Config:
         owner_lookup_limit=int(os.environ.get("OWNER_LOOKUP_LIMIT", 150)),
         heartbeat_minutes=int(os.environ.get("HEARTBEAT_MINUTES", 30)),
         price_drop_pct=float(os.environ.get("PRICE_DROP_PCT", 10)),
-        stale_days=int(os.environ.get("STALE_DAYS", 3)),
+        # Напоминания «висит N дней» по умолчанию выключены: STALE_DAYS=3 вернёт
+        stale_days=int(os.environ.get("STALE_DAYS", 0)),
         market_interval=float(os.environ.get("MARKET_INTERVAL", 30)),
         # Темп выдачи карточек: сколько штук и как часто
         send_batch=int(os.environ.get("SEND_BATCH", 5)),
