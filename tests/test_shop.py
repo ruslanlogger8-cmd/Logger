@@ -1,0 +1,178 @@
+"""Кабинет после покупки, реклама в боте и рассылка админа."""
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from sales.ads import PLANS, is_ad_plan, plan_by_id  # noqa: E402
+from sales.bot import (  # noqa: E402
+    ads_keyboard,
+    broadcast,
+    main_screen,
+    menu_keyboard,
+    tariffs_keyboard,
+)
+from sales.store import SalesStore  # noqa: E402
+from sales.tariffs import load_tariffs  # noqa: E402
+
+
+def buttons(payload: dict) -> list[dict]:
+    return [b for row in payload["inline_keyboard"] for b in row]
+
+
+def actions(payload: dict) -> list[str]:
+    return [b.get("callback_data", "") for b in buttons(payload)]
+
+
+class FakeBot:
+    def __init__(self, blocked: set[int] | None = None) -> None:
+        self.sent: list[tuple[int, str]] = []
+        self.blocked = blocked or set()
+
+    async def send_message(self, chat_id, text, **fields):
+        if chat_id in self.blocked:
+            raise RuntimeError("bot was blocked by the user")
+        self.sent.append((chat_id, text))
+        return SimpleNamespace(message_id=len(self.sent))
+
+
+class FakeSales(SimpleNamespace):
+    """Ровно то, что нужно экранам: хранилище, тарифы, конфиг."""
+
+
+def make_sales(store: SalesStore, admin: int = 1) -> FakeSales:
+    sales = FakeSales(
+        store=store,
+        tariffs=load_tariffs(),
+        config=SimpleNamespace(timezone="UTC", admin_ids=[admin], chat_id="-100777"),
+        bot=FakeBot(),
+        emoji=None,
+        _emoji=None,
+    )
+    sales.is_admin = lambda user_id: user_id in sales.config.admin_ids
+    return sales
+
+
+class ScreenTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = SalesStore(Path(self.tmp.name) / "sales.db")
+        self.addCleanup(self.store.close)
+        self.sales = make_sales(self.store)
+
+    def test_stranger_sees_the_price_list(self) -> None:
+        text, markup = main_screen(self.sales, 7)
+        self.assertIn("Выбери тариф", text)
+        self.assertTrue([a for a in actions(markup) if a.startswith("buy:")])
+
+    def test_buyer_sees_no_buy_buttons(self) -> None:
+        self.store.grant(7, "month", 30)
+        text, markup = main_screen(self.sales, 7)
+
+        self.assertIn("Подписка активна", text)
+        self.assertEqual(
+            [a for a in actions(markup) if a.startswith("buy:")], [],
+            "оплатившему кнопки покупки не нужны",
+        )
+        self.assertIn("join", actions(markup), "должна быть ссылка для входа")
+
+    def test_expired_subscription_is_back_to_the_shop(self) -> None:
+        self.store.grant(7, "day", 1)
+        past = datetime.now(timezone.utc) - timedelta(days=2)
+        self.store.conn.execute(
+            "UPDATE subscriptions SET expires_at = ? WHERE user_id = 7",
+            (past.isoformat(),),
+        )
+        text, markup = main_screen(self.sales, 7)
+        self.assertIn("Выбери тариф", text)
+
+    def test_admin_gets_the_cabinet(self) -> None:
+        text, markup = main_screen(self.sales, 1)
+        self.assertIn("администратор", text)
+        self.assertIn("join", actions(markup))
+
+    def test_ads_are_offered_everywhere(self) -> None:
+        self.assertIn("ads", actions(tariffs_keyboard(self.sales.tariffs, None)))
+        self.assertIn("ads", actions(menu_keyboard(None)))
+
+
+class AdsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = SalesStore(Path(self.tmp.name) / "sales.db")
+        self.addCleanup(self.store.close)
+
+    def test_plans_are_ad_plans(self) -> None:
+        for plan in PLANS:
+            self.assertTrue(is_ad_plan(plan.id), plan.id)
+            self.assertIs(plan_by_id(plan.id), plan)
+        self.assertFalse(is_ad_plan("month"), "подписка не реклама")
+
+    def test_every_plan_has_a_button(self) -> None:
+        self.assertEqual(
+            [a for a in actions(ads_keyboard(None)) if a.startswith("adbuy:")],
+            [f"adbuy:{plan.id}" for plan in PLANS],
+        )
+
+    def test_order_goes_paid_review_published(self) -> None:
+        ad = self.store.create_ad(7, "ad:day", "stars", "nastya")
+        self.assertEqual(self.store.ad_awaiting_text(7).id, ad.id)
+
+        self.assertTrue(self.store.set_ad_text(ad.id, "Продаю подарки"))
+        self.assertIsNone(self.store.ad_awaiting_text(7), "текст уже прислан")
+        self.assertEqual([a.id for a in self.store.ads("review")], [ad.id])
+
+        self.assertTrue(self.store.set_ad_status(ad.id, "published"))
+        self.assertEqual(self.store.ads("review"), [])
+        self.assertEqual(self.store.ads_count()["published"], 1)
+
+    def test_status_changes_only_once(self) -> None:
+        ad = self.store.create_ad(7, "ad:post", "ton")
+        self.store.set_ad_text(ad.id, "Текст")
+        self.assertTrue(self.store.set_ad_status(ad.id, "declined"))
+        self.assertFalse(
+            self.store.set_ad_status(ad.id, "published"),
+            "закрытую заявку второй раз не трогаем",
+        )
+
+
+class BroadcastTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = SalesStore(Path(self.tmp.name) / "sales.db")
+        self.addCleanup(self.store.close)
+
+    def test_goes_to_everyone_who_wrote(self) -> None:
+        for user_id in (7, 8, 9):
+            self.store.remember(user_id)
+        sales = make_sales(self.store)
+
+        sent, failed = asyncio.run(broadcast(sales, "Привет"))
+
+        self.assertEqual((sent, failed), (3, 0))
+        self.assertEqual(sorted(chat for chat, _ in sales.bot.sent), [7, 8, 9])
+
+    def test_blocked_user_does_not_stop_the_rest(self) -> None:
+        for user_id in (7, 8, 9):
+            self.store.remember(user_id)
+        sales = make_sales(self.store)
+        sales.bot.blocked = {8}
+
+        sent, failed = asyncio.run(broadcast(sales, "Привет"))
+
+        self.assertEqual((sent, failed), (2, 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,8 +1,8 @@
 [
   {
-    "name": "1 – 20 TON",
-    "chat_id": "-1003996152294",
-    "thread_id": 5,
+    "name": "1 – 5 TON",
+    "chat_id": "-1004403025562",
+    "thread_id": 3,
     "emoji": "💎",
     "emoji_id": "",
     "only_stars": true,
@@ -19,13 +19,13 @@
     "no_traders": true,
     "value_ton": [
       1,
-      20
+      5
     ]
   },
   {
-    "name": "20 – 50 TON",
-    "chat_id": "-1003996152294",
-    "thread_id": 6,
+    "name": "5 – 10 TON",
+    "chat_id": "-1004403025562",
+    "thread_id": 4,
     "emoji": "💠",
     "emoji_id": "",
     "only_stars": true,
@@ -41,8 +41,31 @@
     "first_sale": true,
     "no_traders": true,
     "value_ton": [
-      20,
-      50
+      5,
+      10
+    ]
+  },
+  {
+    "name": "10 – 20 TON",
+    "chat_id": "-1004403025562",
+    "thread_id": 5,
+    "emoji": "🔷",
+    "emoji_id": "",
+    "only_stars": true,
+    "free_messages": true,
+    "owner_level": [
+      0,
+      1
+    ],
+    "owner_gifts": [
+      1,
+      3
+    ],
+    "first_sale": true,
+    "no_traders": true,
+    "value_ton": [
+      10,
+      20
     ]
   }
 ]

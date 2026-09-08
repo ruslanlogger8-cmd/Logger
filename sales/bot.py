@@ -30,6 +30,7 @@ router = Router()
 TON_POLL_INTERVAL = 30
 VIP_POLL_INTERVAL = 60  # VIP берут на час — сроки проверяем чаще подписок
 BACKUP_INTERVAL = 600   # копия подписок: чаще незачем, реже — жалко потерять
+CAST_DELAY = 0.05       # пауза между сообщениями рассылки: ~20 в секунду
 # Слаг в карточке идёт отдельной строкой в <code>…</code>
 SLUG_RE = re.compile(r"<code>([A-Za-z0-9]+-\d+)</code>")
 
@@ -45,6 +46,9 @@ class SalesBot:
         self.username = ""  # заполняется на старте, нужен для подсказок
         self.awaiting_days: set[int] = set()  # кто вводит свой срок
         self.awaiting_text: set[int] = set()  # кто меняет текст продавцу
+        self.awaiting_ad: set[int] = set()    # кто прислал оплату и пишет рекламу
+        # Админ набирает рассылку: id админа -> текст, ждущий подтверждения
+        self.pending_cast: dict[int, str] = {}
         self.awaiting_admin: dict[int, str] = {}  # админ вводит данные для действия
         # Кому админ сейчас выдаёт доступ: id админа -> (user_id, ник)
         self.pending_grant: dict[int, tuple[int, str]] = {}
@@ -336,10 +340,13 @@ class SalesBot:
                         continue
                     if not self.store.mark_paid(order.code):
                         continue  # кто-то уже закрыл заказ
+                    from sales.ads import is_ad_plan
                     from sales.vip import is_vip_plan
 
                     if is_vip_plan(order.tariff):
                         await self._deliver_vip(order.user_id, order.tariff, "TON")
+                    elif is_ad_plan(order.tariff):
+                        await self._deliver_ad(order.user_id, order.tariff, "TON")
                     else:
                         await self._deliver(order.user_id, order.tariff, "TON")
             except Exception as exc:
@@ -420,19 +427,78 @@ class SalesBot:
         from card import EmojiSet
 
         emoji = self.emoji or EmojiSet.load()
-        await self.bot.send_message(
-            user_id,
+        # Покупать больше нечего — вместо тарифов даём вход и кабинет
+        await _reply(
+            lambda text, **kw: self.bot.send_message(user_id, text, **kw), self,
             f"{emoji.render('party')} <b>Оплата получена</b> ({method})\n\n"
             f"{emoji.render('gift')} Тариф: <b>{html.escape(tariff.name)}</b>\n"
             f"{emoji.render('clock')} Доступ: <b>{subscription.left_label()}</b>\n\n"
-            f"{emoji.render('link')} Ссылка на вход (одноразовая, час):\n{invite}",
-            parse_mode="HTML",
+            f"{emoji.render('link')} Ссылка на вход (одноразовая, живёт час):\n{invite}\n\n"
+            f"{emoji.render('info')} Дальше всё в меню: свой текст продавцу, "
+            "занятые лоты, VIP-место.",
+            {"inline_keyboard": [
+                [_button(self, "link", "Ссылка для входа", callback_data="join")],
+                [_button(self, "note", "Мой текст", callback_data="text")],
+                [_button(self, "back", "В меню", callback_data="menu")],
+            ]},
         )
         logger.info("Выдал доступ %s по тарифу %s (%s)", user_id, tariff.id, method)
         self.schedule_backup()
         self.notify_admins(
             f"Оплата {method}: {user_id}, тариф {tariff.name}"
         )
+
+    async def _deliver_ad(self, user_id: int, plan_id: str, method: str) -> None:
+        """Реклама оплачена: бронируем место и просим текст поста."""
+        from card import EmojiSet
+        from sales.ads import MAX_AD_LEN, plan_by_id
+
+        plan = plan_by_id(plan_id)
+        if plan is None:
+            logger.error("Оплачено неизвестное размещение %s", plan_id)
+            return
+
+        known = self.store.known_user(user_id)
+        ad = self.store.create_ad(
+            user_id, plan.id, method.lower(), known.username if known else ""
+        )
+        self.awaiting_ad.add(user_id)
+
+        emoji = self.emoji or EmojiSet.load()
+        await self._safe_send(
+            user_id,
+            f"{emoji.render('party')} <b>Оплата получена</b> ({method})\n\n"
+            f"{emoji.render('messages')} Размещение: <b>{html.escape(plan.name)}</b>, "
+            f"{plan.term}\n\n"
+            f"{emoji.render('note')} Пришли текст рекламы одним сообщением "
+            f"(до {MAX_AD_LEN} символов). Ссылки и эмодзи можно.",
+            parse_mode="HTML",
+        )
+        logger.info("Реклама %s оплачена: %s (%s)", ad.id, plan.id, method)
+        self.notify_admins(f"Реклама {method}: {user_id}, {plan.name} — ждём текст")
+
+    async def publish_ad(self, ad) -> bool:
+        """Публикуем пост в группе и закрепляем, если размещение с закрепом."""
+        from sales.ads import plan_by_id
+
+        plan = plan_by_id(ad.plan)
+        try:
+            sent = await self.bot.send_message(
+                self.config.chat_id, ad.text, parse_mode="HTML",
+                disable_web_page_preview=False,
+            )
+        except Exception as exc:
+            logger.exception("Рекламу %s не опубликовал: %s", ad.id, exc)
+            return False
+
+        if plan is not None and plan.pin_hours:
+            try:
+                await self.bot.pin_chat_message(
+                    self.config.chat_id, sent.message_id, disable_notification=True
+                )
+            except Exception as exc:  # без закрепа пост всё равно вышел
+                logger.warning("Рекламу %s не закрепил: %s", ad.id, exc)
+        return True
 
     def notify_admins(self, text: str) -> None:
         for admin in self.config.admin_ids:
@@ -530,7 +596,59 @@ def tariffs_keyboard(tariffs: list[Tariff], sales: "SalesBot" = None) -> dict:
     rows.append([_button(sales, "clock", "Свой срок", callback_data="custom")])
     rows.append([_button(sales, "taken", "VIP-место", callback_data="vip")])
     rows.append([_button(sales, "note", "Мой текст", callback_data="text")])
+    rows.append([_button(sales, "messages", "Реклама в боте", callback_data="ads")])
     return {"inline_keyboard": rows}
+
+
+def menu_keyboard(sales: "SalesBot") -> dict:
+    """Кабинет оплатившего: покупать больше нечего, кнопок продажи нет."""
+    return {"inline_keyboard": [
+        [_button(sales, "link", "Ссылка для входа", callback_data="join")],
+        [
+            _button(sales, "clock", "Продлить", callback_data="shop"),
+            _button(sales, "taken", "VIP-место", callback_data="vip"),
+        ],
+        [
+            _button(sales, "note", "Мой текст", callback_data="text"),
+            _button(sales, "gift", "Мои лоты", callback_data="my"),
+        ],
+        [_button(sales, "messages", "Реклама в боте", callback_data="ads")],
+    ]}
+
+
+def main_screen(sales: "SalesBot", user_id: int) -> tuple[str, dict]:
+    """Что показать на /start: кабинет оплатившему, витрину — остальным."""
+    head = f"{badge(sales, 'gift')} <b>Логгер NFT-подарков</b>\n\n"
+    subscription = sales.store.get(user_id)
+
+    if sales.is_admin(user_id):
+        return (
+            head
+            + f"{badge(sales, 'admin')} Ты администратор — доступ без подписки\n"
+            + f"{badge(sales, 'info')} Панель управления: /admin",
+            menu_keyboard(sales),
+        )
+
+    if subscription and subscription.active():
+        vip = sales.store.get_vip(user_id)
+        text = (
+            head
+            + f"{badge(sales, 'ok')} Подписка активна: "
+            f"<b>{subscription.left_label()}</b>\n"
+        )
+        if vip and vip.active():
+            text += (
+                f"{badge(sales, 'taken')} VIP-место твоё "
+                f"{vip.until_label(sales.config.timezone)}\n"
+            )
+        text += (
+            f"\n{badge(sales, 'link')} Забирай ссылку на вход и лови лоты первым."
+        )
+        return text, menu_keyboard(sales)
+
+    return head + f"{badge(sales, 'price')} Выбери тариф:", tariffs_keyboard(
+        sales.tariffs, sales
+    )
 
 
 def methods_keyboard(tariff: Tariff, sales: "SalesBot" = None) -> dict:
@@ -571,18 +689,8 @@ async def start(message: Message, sales: SalesBot) -> None:
         user.id, user.username or "",
         " ".join(filter(None, [user.first_name, user.last_name])),
     )
-    subscription = sales.store.get(message.from_user.id)
-    greeting = f"{badge(sales, 'gift')} <b>Логгер NFT-подарков</b>\n\n"
-
-    if sales.is_admin(message.from_user.id):
-        greeting += f"{badge(sales, 'admin')} Ты администратор — доступ без подписки\n\n"
-    elif subscription and subscription.active():
-        greeting += (
-            f"{badge(sales, 'ok')} Подписка активна: <b>{subscription.left_label()}</b>\n\n"
-        )
-
-    greeting += f"{badge(sales, 'price')} Выбери тариф:"
-    await _reply(message.answer, sales, greeting, tariffs_keyboard(sales.tariffs, sales))
+    text, markup = main_screen(sales, user.id)
+    await _reply(message.answer, sales, text, markup)
 
 
 @router.message(Command("status"))
@@ -613,6 +721,72 @@ async def go_back(callback: CallbackQuery, sales: SalesBot) -> None:
         callback.message.edit_text, sales,
         f"{badge(sales, 'price')} Выбери тариф:",
         tariffs_keyboard(sales.tariffs, sales),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "menu")
+async def show_menu(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Кабинет: то же, что видно по /start."""
+    text, markup = main_screen(sales, callback.from_user.id)
+    await _reply(callback.message.edit_text, sales, text, markup)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "shop")
+async def show_shop(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Витрина тарифов — отдельной кнопкой, чтобы продлить подписку."""
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'price')} Продлить доступ:",
+        tariffs_keyboard(sales.tariffs, sales),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "join")
+async def send_invite_link(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Одноразовая ссылка на вход — оплатившим и админу."""
+    user_id = callback.from_user.id
+    if not sales.has_access(user_id):
+        await callback.answer(
+            "Ссылка выдаётся с активной подпиской", show_alert=True
+        )
+        return
+
+    try:
+        invite = await sales.access.issue_invite()
+    except Exception as exc:
+        logger.warning("Не выдал инвайт %s: %s", user_id, exc)
+        await callback.answer(
+            "Ссылку выдать не вышло, напиши администратору", show_alert=True
+        )
+        return
+
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'link')} <b>Ссылка на вход</b>\n\n{invite}\n\n"
+        f"{badge(sales, 'clock')} Одноразовая, живёт час — заходи сразу.",
+        {"inline_keyboard": [[
+            _button(sales, "back", "В меню", callback_data="menu")
+        ]]},
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "my")
+async def my_claims_button(callback: CallbackQuery, sales: SalesBot) -> None:
+    claims = sales.claims.by_user(callback.from_user.id, limit=15)
+    lines = "\n".join(
+        f'<a href="https://t.me/nft/{c.slug}">{html.escape(c.slug)}</a>'
+        for c in claims
+    ) or "пока пусто"
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'gift')} <b>Твои лоты</b>\n\n{lines}",
+        {"inline_keyboard": [[
+            _button(sales, "back", "В меню", callback_data="menu")
+        ]]},
     )
     await callback.answer()
 
@@ -681,6 +855,121 @@ async def pay_ton(callback: CallbackQuery, sales: SalesBot) -> None:
     )
     await callback.message.edit_text(
         f"{badge(sales, 'ton')} <b>{html.escape(tariff.name)}</b> — {tariff.ton:g} TON\n\n"
+        f"{badge(sales, 'wallet')} Кошелёк:\n"
+        f"<code>{html.escape(sales.config.ton_wallet)}</code>\n\n"
+        f"{badge(sales, 'note')} Комментарий к переводу (обязательно):\n"
+        f"<code>{order.code}</code>\n\n"
+        f"{badge(sales, 'warn')} Без комментария платёж не найдётся.\n"
+        f"{badge(sales, 'clock')} Проверяю каждые 30 секунд, заказ действует час.",
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+# --- реклама в боте ---
+
+
+def ads_pitch(sales: "SalesBot") -> str:
+    """Что покупает рекламодатель — коротко, без воды."""
+    return (
+        f"{badge(sales, 'messages')} <b>Реклама в боте</b>\n\n"
+        f"{badge(sales, 'users')} Твой пост увидит вся группа логгера: "
+        "люди, которые каждый день покупают NFT-подарки.\n"
+        f"{badge(sales, 'ok')} Текст, ссылки и эмодзи — как пришлёшь, "
+        "так и опубликуем.\n"
+        f"{badge(sales, 'clock')} Публикуем после проверки, обычно в течение часа.\n\n"
+        f"{badge(sales, 'price')} Выбери размещение:"
+    )
+
+
+def ads_keyboard(sales: "SalesBot") -> dict:
+    from sales.ads import PLANS
+
+    rows = [
+        [_button(sales, "star", f"{plan.name} — {plan.price_label()}",
+                 callback_data=f"adbuy:{plan.id}")]
+        for plan in PLANS
+    ]
+    rows.append([_button(sales, "back", "Назад", callback_data="menu")])
+    return {"inline_keyboard": rows}
+
+
+def ad_methods_keyboard(plan, sales: "SalesBot" = None) -> dict:
+    rows = []
+    if plan.stars:
+        rows.append([_button(sales, "star", f"{plan.stars} Stars",
+                             callback_data=f"adstars:{plan.id}")])
+    if plan.ton:
+        rows.append([_button(sales, "ton", f"{plan.ton:g} TON",
+                             callback_data=f"adton:{plan.id}")])
+    rows.append([_button(sales, "back", "Назад", callback_data="ads")])
+    return {"inline_keyboard": rows}
+
+
+@router.callback_query(F.data == "ads")
+async def ads_menu(callback: CallbackQuery, sales: SalesBot) -> None:
+    await _reply(
+        callback.message.edit_text, sales, ads_pitch(sales), ads_keyboard(sales)
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("adbuy:"))
+async def ad_choose_method(callback: CallbackQuery, sales: SalesBot) -> None:
+    from sales.ads import plan_by_id
+
+    plan = plan_by_id(callback.data.split(":", 1)[1])
+    if plan is None:
+        await callback.answer("Размещение не найдено", show_alert=True)
+        return
+
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'messages')} <b>{html.escape(plan.name)}</b> — {plan.term}\n"
+        f"{badge(sales, 'price')} Цена: {plan.price_label(emoji_set(sales))}\n\n"
+        f"{badge(sales, 'wallet')} Чем платишь?",
+        ad_methods_keyboard(plan, sales),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("adstars:"))
+async def ad_pay_stars(callback: CallbackQuery, sales: SalesBot) -> None:
+    from sales.ads import plan_by_id
+
+    plan = plan_by_id(callback.data.split(":", 1)[1])
+    if plan is None or not plan.stars:
+        await callback.answer("Оплата звёздами недоступна", show_alert=True)
+        return
+
+    await callback.message.answer_invoice(
+        title=f"Реклама: {plan.name}",
+        description=f"Пост в группе логгера, {plan.term}",
+        payload=f"{plan.id}:{callback.from_user.id}",
+        currency="XTR",
+        prices=[LabeledPrice(label=plan.name, amount=plan.stars)],
+        provider_token="",
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("adton:"))
+async def ad_pay_ton(callback: CallbackQuery, sales: SalesBot) -> None:
+    from sales.ads import plan_by_id
+
+    plan = plan_by_id(callback.data.split(":", 1)[1])
+    if plan is None or not plan.ton:
+        await callback.answer("Оплата в TON недоступна", show_alert=True)
+        return
+    if not sales.config.ton_wallet:
+        await callback.answer("Кошелёк не настроен", show_alert=True)
+        return
+
+    order = sales.store.create_order(
+        callback.from_user.id, plan.id, "ton", plan.ton
+    )
+    await callback.message.edit_text(
+        f"{badge(sales, 'ton')} <b>{html.escape(plan.name)}</b> — {plan.ton:g} TON\n\n"
         f"{badge(sales, 'wallet')} Кошелёк:\n"
         f"<code>{html.escape(sales.config.ton_wallet)}</code>\n\n"
         f"{badge(sales, 'note')} Комментарий к переводу (обязательно):\n"
@@ -1062,10 +1351,15 @@ async def pre_checkout(query: PreCheckoutQuery) -> None:
 
 @router.message(F.successful_payment)
 async def paid_with_stars(message: Message, sales: SalesBot) -> None:
+    from sales.ads import is_ad_plan
+
     payload = message.successful_payment.invoice_payload
     parts = payload.split(":")
     if parts[0] == "vip":
         await sales._deliver_vip(message.from_user.id, parts[1], "Stars")
+        return
+    if is_ad_plan(payload):
+        await sales._deliver_ad(message.from_user.id, ":".join(parts[:2]), "Stars")
         return
     await sales._deliver(message.from_user.id, parts[0], "Stars")
 
@@ -1169,8 +1463,14 @@ def admin_keyboard(sales: "SalesBot") -> dict:
             _button(sales, "grant", "Выдать доступ", callback_data="a:grant"),
             _button(sales, "revoke", "Забрать доступ", callback_data="a:revoke"),
         ],
-        [_button(sales, "gift", "Занятые лоты", callback_data="a:claims")],
-        [_button(sales, "taken", "VIP-место", callback_data="a:vip")],
+        [
+            _button(sales, "gift", "Занятые лоты", callback_data="a:claims"),
+            _button(sales, "taken", "VIP-место", callback_data="a:vip"),
+        ],
+        [
+            _button(sales, "messages", "Рассылка", callback_data="a:cast"),
+            _button(sales, "star", "Реклама", callback_data="a:ads"),
+        ],
         [_button(sales, "note", "Копия подписок", callback_data="a:backup")],
     ]}
 
@@ -1352,6 +1652,188 @@ def terms_keyboard(sales: "SalesBot", prefix: str = "a:term") -> dict:
     rows = [buttons[index:index + 3] for index in range(0, len(buttons), 3)]
     rows.append([_button(sales, "back", "Отмена", callback_data="a:menu")])
     return {"inline_keyboard": rows}
+
+
+def ad_review_keyboard(sales: "SalesBot", ad_id: int) -> dict:
+    return {"inline_keyboard": [[
+        _button(sales, "ok", "Опубликовать", callback_data=f"a:adok:{ad_id}"),
+        _button(sales, "revoke", "Отклонить", callback_data=f"a:adno:{ad_id}"),
+    ]]}
+
+
+@router.callback_query(F.data == "a:ads")
+async def admin_ads(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Очередь реклам, ждущих проверки."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    from sales.ads import plan_by_id
+
+    waiting = sales.store.ads("review")
+    counts = sales.store.ads_count()
+    head = (
+        f"{badge(sales, 'messages')} <b>Реклама</b>\n\n"
+        f"{badge(sales, 'clock')} На проверке: {counts.get('review', 0)}\n"
+        f"{badge(sales, 'ok')} Опубликовано: {counts.get('published', 0)}\n"
+        f"{badge(sales, 'warn')} Отклонено: {counts.get('declined', 0)}\n"
+        f"{badge(sales, 'note')} Ждут текста: {counts.get('paid', 0)}"
+    )
+    rows = [
+        [_button(
+            sales, "star",
+            f"#{ad.id} {ad.mention} — {(plan_by_id(ad.plan).name if plan_by_id(ad.plan) else ad.plan)}",
+            callback_data=f"a:adshow:{ad.id}",
+        )]
+        for ad in waiting
+    ]
+    rows.append([_button(sales, "back", "Назад", callback_data="a:menu")])
+    await _reply(callback.message.edit_text, sales, head, {"inline_keyboard": rows})
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("a:adshow:"))
+async def admin_ad_show(callback: CallbackQuery, sales: SalesBot) -> None:
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    from sales.ads import plan_by_id
+
+    ad = sales.store.ad(int(callback.data.rsplit(":", 1)[1]))
+    if ad is None:
+        await callback.answer("Заявка не найдена", show_alert=True)
+        return
+
+    plan = plan_by_id(ad.plan)
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'messages')} <b>Реклама #{ad.id}</b>\n"
+        f"{badge(sales, 'user')} От: {ad.mention}\n"
+        f"{badge(sales, 'price')} {plan.name if plan else ad.plan}"
+        f" ({plan.term if plan else '—'})\n\n{ad.text}",
+        ad_review_keyboard(sales, ad.id),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("a:adok:"))
+async def admin_ad_publish(callback: CallbackQuery, sales: SalesBot) -> None:
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    ad = sales.store.ad(int(callback.data.rsplit(":", 1)[1]))
+    if ad is None or ad.status != "review":
+        await callback.answer("Заявка уже закрыта", show_alert=True)
+        return
+
+    if not await sales.publish_ad(ad):
+        await callback.answer("Не смог опубликовать, смотри логи", show_alert=True)
+        return
+
+    sales.store.set_ad_status(ad.id, "published")
+    await sales._safe_send(
+        ad.user_id,
+        f"{badge(sales, 'party')} Твоя реклама опубликована в группе. Спасибо!",
+        parse_mode="HTML",
+    )
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'ok')} <b>Реклама #{ad.id} опубликована</b>",
+        {"inline_keyboard": [[
+            _button(sales, "back", "К заявкам", callback_data="a:ads")
+        ]]},
+    )
+    await callback.answer("Опубликовано")
+
+
+@router.callback_query(F.data.startswith("a:adno:"))
+async def admin_ad_decline(callback: CallbackQuery, sales: SalesBot) -> None:
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    ad = sales.store.ad(int(callback.data.rsplit(":", 1)[1]))
+    if ad is None or ad.status != "review":
+        await callback.answer("Заявка уже закрыта", show_alert=True)
+        return
+
+    sales.store.set_ad_status(ad.id, "declined")
+    await sales._safe_send(
+        ad.user_id,
+        f"{badge(sales, 'warn')} Рекламу не пропустили. "
+        "Напиши администратору — вернём оплату или поправим текст.",
+        parse_mode="HTML",
+    )
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'warn')} <b>Реклама #{ad.id} отклонена</b>",
+        {"inline_keyboard": [[
+            _button(sales, "back", "К заявкам", callback_data="a:ads")
+        ]]},
+    )
+    await callback.answer("Отклонено")
+
+
+@router.callback_query(F.data == "a:cast")
+async def admin_cast(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Рассылка: сначала текст, потом подтверждение."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    sales.awaiting_admin[callback.from_user.id] = "cast"
+    people = len(sales.store.all_user_ids())
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'messages')} <b>Рассылка</b>\n\n"
+        f"{badge(sales, 'users')} Получателей: <b>{people}</b>\n"
+        f"{badge(sales, 'note')} Пришли текст одним сообщением — покажу, "
+        "как он будет выглядеть, и спрошу подтверждение.",
+        {"inline_keyboard": [[
+            _button(sales, "back", "Отмена", callback_data="a:menu")
+        ]]},
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "a:castgo")
+async def admin_cast_send(callback: CallbackQuery, sales: SalesBot) -> None:
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    text = sales.pending_cast.pop(callback.from_user.id, "")
+    if not text:
+        await callback.answer("Текст потерялся, набери заново", show_alert=True)
+        return
+
+    await callback.answer("Рассылаю")
+    sent, failed = await broadcast(sales, text)
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'ok')} <b>Рассылка ушла</b>\n\n"
+        f"{badge(sales, 'users')} Доставлено: <b>{sent}</b>\n"
+        f"{badge(sales, 'warn')} Не дошло: {failed}",
+        admin_keyboard(sales),
+    )
+
+
+async def broadcast(sales: "SalesBot", text: str) -> tuple[int, int]:
+    """Шлём всем, кто писал боту. Заблокировавшие — просто не в счёт."""
+    sent = failed = 0
+    for user_id in sales.store.all_user_ids():
+        try:
+            await sales.bot.send_message(user_id, text, parse_mode="HTML")
+            sent += 1
+        except Exception as exc:
+            failed += 1
+            logger.debug("Рассылка не дошла %s: %s", user_id, exc)
+        # Telegram не любит больше ~30 сообщений в секунду
+        await asyncio.sleep(CAST_DELAY)
+    logger.info("Рассылка: доставлено %s, не дошло %s", sent, failed)
+    return sent, failed
 
 
 @router.callback_query(F.data == "a:menu")
@@ -1911,9 +2393,89 @@ async def text_input(message: Message, sales: SalesBot) -> None:
         await _save_pitch(message, sales, (message.text or "").strip())
         return
 
+    if user_id in sales.awaiting_ad:
+        await _save_ad_text(message, sales, message.html_text or raw)
+        return
+
+    if sales.is_admin(user_id) and sales.awaiting_admin.get(user_id) == "cast":
+        await _preview_cast(message, sales, message.html_text or raw)
+        return
+
     action = sales.awaiting_admin.get(user_id)
     if action and sales.is_admin(user_id):
         await _handle_admin_input(message, sales, action, raw)
+
+
+async def _save_ad_text(message: Message, sales: SalesBot, raw: str) -> None:
+    """Текст рекламы принят — уходит админу на проверку."""
+    from sales.ads import MAX_AD_LEN, plan_by_id
+
+    text = (raw or "").strip()
+    if not text:
+        await message.answer(f"{badge(sales, 'warn')} Пустой текст", parse_mode="HTML")
+        return
+    if len(text) > MAX_AD_LEN:
+        await message.answer(
+            f"{badge(sales, 'warn')} Длинновато: {len(text)} символов, "
+            f"можно до {MAX_AD_LEN}",
+            parse_mode="HTML",
+        )
+        return
+
+    ad = sales.store.ad_awaiting_text(message.from_user.id)
+    if ad is None:
+        sales.awaiting_ad.discard(message.from_user.id)
+        await message.answer(
+            f"{badge(sales, 'warn')} Оплаченного размещения не нашёл",
+            parse_mode="HTML",
+        )
+        return
+
+    sales.store.set_ad_text(ad.id, text)
+    sales.awaiting_ad.discard(message.from_user.id)
+    plan = plan_by_id(ad.plan)
+
+    await _reply(
+        message.answer, sales,
+        f"{badge(sales, 'ok')} <b>Текст принят</b>\n\n"
+        f"{badge(sales, 'clock')} Отправил на проверку — опубликуем и напишем тебе.",
+        {"inline_keyboard": [[
+            _button(sales, "back", "В меню", callback_data="menu")
+        ]]},
+    )
+
+    for admin in sales.config.admin_ids:
+        try:
+            await _reply(
+                lambda text_, **kw: sales.bot.send_message(admin, text_, **kw), sales,
+                f"{badge(sales, 'messages')} <b>Реклама на проверку</b> #{ad.id}\n"
+                f"{badge(sales, 'user')} От: {ad.mention}\n"
+                f"{badge(sales, 'price')} {plan.name if plan else ad.plan}"
+                f" ({plan.term if plan else '—'})\n\n{text}",
+                ad_review_keyboard(sales, ad.id),
+            )
+        except Exception as exc:
+            logger.warning("Рекламу %s админу %s не отнёс: %s", ad.id, admin, exc)
+
+
+async def _preview_cast(message: Message, sales: SalesBot, raw: str) -> None:
+    """Админ набрал рассылку — показываем, как она уйдёт, и спрашиваем добро."""
+    text = (raw or "").strip()
+    if not text:
+        await message.answer(f"{badge(sales, 'warn')} Пустой текст", parse_mode="HTML")
+        return
+
+    sales.awaiting_admin.pop(message.from_user.id, None)
+    sales.pending_cast[message.from_user.id] = text
+    people = len(sales.store.all_user_ids())
+    await _reply(
+        message.answer, sales,
+        f"{badge(sales, 'users')} <b>Рассылка на {people} чел.</b>\n\n{text}",
+        {"inline_keyboard": [
+            [_button(sales, "ok", "Отправить", callback_data="a:castgo")],
+            [_button(sales, "back", "Отмена", callback_data="a:menu")],
+        ]},
+    )
 
 
 @router.message(F.users_shared)

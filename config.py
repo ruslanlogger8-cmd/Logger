@@ -9,6 +9,9 @@ from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent
 
+# Кому принадлежит бот: без ADMIN_IDS панель управления достаётся ему
+DEFAULT_ADMIN = 8135785574
+
 load_dotenv(BASE_DIR / ".env")
 
 
@@ -208,15 +211,19 @@ def load_config() -> Config:
             int(os.environ.get("OWNER_LEVEL_MAX", 1)),
         ),
         # Кнопка «Занять лот» вместо прямой ссылки
-        claim_mode=os.environ.get('CLAIM_MODE', '0') == '1',
+        claim_mode=os.environ.get('CLAIM_MODE', '1') == '1',
         claim_limit=int(os.environ.get('CLAIM_LIMIT', 3)),
         claim_window=int(os.environ.get('CLAIM_WINDOW', 300)),
-        sales_mode=os.environ.get('SALES_MODE', '0') == '1',
+        sales_mode=os.environ.get('SALES_MODE', '1') == '1',
         sales_bot_token=os.environ.get('SALES_BOT_TOKEN', '').strip(),
         tariffs_json=os.environ.get('TARIFFS', ''),
         # Куда пускаем оплативших; пусто — общий CHAT_ID
         invite_chat_id=os.environ.get('INVITE_CHAT_ID', '').strip() or chat_id,
-        admin_ids=[int(x) for x in _split(os.environ.get('ADMIN_IDS', '')) if x.lstrip('-').isdigit()],
+        # Владелец бота. ADMIN_IDS перебивает список целиком
+        admin_ids=[
+            int(x) for x in _split(os.environ.get('ADMIN_IDS', str(DEFAULT_ADMIN)))
+            if x.lstrip('-').isdigit()
+        ],
         # Куда класть копию подписок. Пусто — в личку первому админу
         backup_chat_id=os.environ.get('BACKUP_CHAT_ID', '').strip(),
         # Куда слать лоты личных тем. Пусто — в личку первому админу
