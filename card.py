@@ -211,48 +211,6 @@ def _decorate(button: dict, emoji: EmojiSet, key: str, style: str) -> dict:
     return button
 
 
-def price_drop_card(
-    listing,
-    old_price: int,
-    emoji: EmojiSet | None = None,
-    brand: str = "",
-    timezone: str = "Europe/Moscow",
-    seller: str = "",
-    talked: str = "",
-) -> tuple[str, dict]:
-    """Лот подешевел: продавец готов уступать — самое время предлагать.
-
-    `talked` — чем кончился прошлый разговор с этим продавцом ('sold' / 'no').
-    Отказавший, который сам скинул цену, — самый тёплый контакт из всех: он уже
-    знает, кто ты, и уже подвинулся по цене.
-    """
-    emoji = emoji or EmojiSet(dict(DEFAULT_EMOJI))
-    drop = round((1 - listing.price_stars / old_price) * 100) if old_price else 0
-
-    head = f"{emoji.render('level')} <b>ЦЕНА СНИЖЕНА</b> на <b>{drop}%</b>"
-    if talked == "no":
-        head += f"\n{emoji.render('ok')} <b>Ты ему уже писал — он отказал и подвинулся</b>"
-    elif talked:
-        head += f"\n{emoji.render('info')} Ты ему уже писал"
-
-    lines = [
-        head,
-        "",
-        f"{emoji.render('gift')} Гифт: <b>{html.escape(listing.title)}</b>",
-        f"{emoji.render('price')} Было {emoji.stars(old_price)} → "
-        f"стало {emoji.stars(listing.price_stars)}",
-    ]
-    if seller:
-        lines.append(f"{emoji.render('seller')} Продавец: @{html.escape(seller)}")
-    lines += [
-        f"{emoji.render('slug')} <code>{html.escape(listing.slug)}</code>",
-        f"{emoji.render('time')} {_now(timezone)}",
-    ]
-    if brand:
-        lines += ["", f"<i>{html.escape(brand)}</i>"]
-    return "\n".join(lines), build_keyboard(listing, emoji, seller=seller)
-
-
 def stale_card(
     listing,
     emoji: EmojiSet | None = None,

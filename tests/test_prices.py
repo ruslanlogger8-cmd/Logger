@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from card import EmojiSet, format_card, price_drop_card  # noqa: E402
+from card import EmojiSet, format_card  # noqa: E402
 from market_watcher import MarketWatcher, _to_listing  # noqa: E402
 from profiles import load_profiles  # noqa: E402
 from storage import Storage  # noqa: E402
@@ -36,90 +36,6 @@ class RecordingNotifier:
     async def send_text(self, text, chat_id="", thread_id=None, reply_markup=None):
         self.texts.append(text)
         return True
-
-
-class PriceDropTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.db = Path(self.tmp.name) / "prices.db"
-        self.storage = Storage(self.db)
-        self.notifier = RecordingNotifier()
-        self.profiles = load_profiles(Path("/nonexistent.json"), json.dumps([
-            {"name": "Все", "owner_gifts": [1, 3]},
-        ]))
-
-    def tearDown(self) -> None:
-        self.storage.close()
-        self.tmp.cleanup()
-
-    def _watcher(self) -> MarketWatcher:
-        return MarketWatcher(
-            None, make_config(self.db), self.storage, self.notifier,
-            FakeOwnerChecker({1: (2, 1)}, {1: "nastya"}), None, self.profiles,
-        )
-
-    def _see(self, watcher, price: int) -> None:
-        raw = raw_gift("Gift-70", price, 1)
-        listing = watcher._accept(raw, 1)
-        if listing is not None:
-            asyncio.run(watcher._handle_profiles(listing))
-        asyncio.run(watcher._send_price_drops())
-
-    def test_drop_after_delivery_is_reported(self) -> None:
-        watcher = self._watcher()
-        self._see(watcher, 1000)          # первая встреча — обычная карточка
-        self.assertEqual(self.notifier.cards, ["Gift-70"])
-
-        self._see(watcher, 800)           # −20%
-        self.assertTrue(self.notifier.texts, "снижение цены не заметили")
-        self.assertIn("ЦЕНА СНИЖЕНА", self.notifier.texts[0])
-        self.assertIn("20%", self.notifier.texts[0])
-
-    def test_small_drop_is_ignored(self) -> None:
-        watcher = self._watcher()
-        self._see(watcher, 1000)
-        self._see(watcher, 960)  # −4%, порог 10%
-        self.assertEqual(self.notifier.texts, [])
-
-    def test_price_rise_is_ignored(self) -> None:
-        watcher = self._watcher()
-        self._see(watcher, 1000)
-        self._see(watcher, 1200)
-        self.assertEqual(self.notifier.texts, [])
-
-    def test_drop_is_measured_from_the_last_seen_price(self) -> None:
-        """Два снижения по 6% подряд — это те же 12%, их нельзя терять."""
-        watcher = self._watcher()
-        self._see(watcher, 1000)
-        self._see(watcher, 940)
-        self.assertEqual(self.notifier.texts, [])
-
-        self._see(watcher, 830)  # от 940 это −12%
-        self.assertTrue(self.notifier.texts)
-
-    def test_undelivered_lot_stays_quiet(self) -> None:
-        """Лот, который в темы не уходил, о снижении не сообщает."""
-        watcher = self._watcher()
-        self.storage.save_listing(_to_listing(raw_gift("Gift-71", 1000, 1), 1), False)
-
-        listing = watcher._accept(raw_gift("Gift-71", 500, 1), 1)
-        self.assertIsNone(listing, "лот уже известен")
-        asyncio.run(watcher._send_price_drops())
-        self.assertEqual(self.notifier.texts, [])
-
-
-class PriceDropCardTest(unittest.TestCase):
-    def test_card_shows_both_prices(self) -> None:
-        listing = _to_listing(raw_gift("Gift-72", 700, 1), 1)
-        text, markup = price_drop_card(listing, 1000, EmojiSet.load(), timezone="UTC")
-
-        self.assertIn("ЦЕНА СНИЖЕНА", text)
-        self.assertIn("30%", text)
-        self.assertIn("<b>1000</b>", text)
-        self.assertIn("<b>700</b>", text)
-        self.assertEqual(
-            markup["inline_keyboard"][0][0]["url"], "https://t.me/nft/Gift-72"
-        )
 
 
 class FloorTrendTest(unittest.TestCase):

@@ -167,7 +167,6 @@ class MarketWatcher:
         self.sent_total = 0
         self._gift_ids: list[int] = []
         self._retried: set[str] = set()  # слаги, где владелец не отозвался
-        self._price_drops: list[tuple[Listing, int]] = []
         self._stale: list[Listing] = []  # лоты, которые висят давно
         self._cold_slice = 0  # какую часть «холодных» коллекций берём в этот круг
         self._slug_budget = config.owner_lookup_limit
@@ -367,7 +366,6 @@ class MarketWatcher:
             except Exception as exc:  # обрыв связи — пропускаем лот, идём дальше
                 logger.warning("Лот %s сорвался: %s", listing.slug, exc)
 
-        await self._send_price_drops()
         await self._send_stale()
         return found
 
@@ -389,7 +387,6 @@ class MarketWatcher:
             self.stats.unknown_currency += 1  # старый слой: валюту не отличить
         if self.storage.listing_seen(listing.slug):
             self.stats.known += 1
-            self._check_price_drop(listing)
             self._check_stale(listing)
             return None
         if self.config.only_stars and not listing.stars_native:
@@ -562,28 +559,6 @@ class MarketWatcher:
             logger.debug("Продавец %s недоступен: %s", listing.slug, exc)
             return None
 
-    def _check_price_drop(self, listing: Listing) -> None:
-        """Продавец снизил цену — он готов уступать, самое время писать.
-
-        Ловим только лоты, которые уже уходили в темы, и только заметное
-        снижение: PRICE_DROP_PCT процентов от прошлой цены.
-        """
-        threshold = self.config.price_drop_pct
-        if threshold <= 0:
-            return
-
-        old = self.storage.listing_price(listing.slug)
-        if not old or listing.price_stars >= old:
-            return
-        # Цену запоминаем в любом случае, чтобы мерить от последней виденной
-        self.storage.update_listing_price(listing.slug, listing.price_stars)
-
-        if listing.price_stars > old * (1 - threshold / 100):
-            return
-        if not self.storage.slug_delivered(listing.slug):
-            return
-        self._price_drops.append((listing, old))
-
     def _check_stale(self, listing: Listing) -> None:
         """Лот висит давно и всё ещё не продан — продавец созрел уступать.
 
@@ -628,33 +603,6 @@ class MarketWatcher:
             self.stats.sent += 1
             self.sent_total += 1
             logger.info("🕰 %s висит %s дней", listing.slug, listing.listed_days)
-
-    async def _send_price_drops(self) -> None:
-        from card import price_drop_card
-
-        while self._price_drops:
-            listing, old = self._price_drops.pop()
-            profile = self._profile_of(listing.slug)
-            # Ник и прошлый исход берём из снимка признаков этого же лота
-            row = self.storage.signals_of([listing.slug]).get(listing.slug) or {}
-            if not (row.get("seller") or "").strip():
-                continue  # ника нет — писать продавцу нечем
-            text, markup = price_drop_card(
-                listing, old, self.notifier.emoji,
-                brand=self.notifier.brand, timezone=self.notifier.timezone,
-                seller=row.get("seller") or "",
-                talked=self.storage.outcomes().get(listing.slug, ""),
-            )
-            await self.notifier.send_text(
-                text,
-                chat_id=getattr(profile, "chat_id", "") or "",
-                thread_id=getattr(profile, "thread_id", None),
-                reply_markup=markup,
-            )
-            self.stats.sent += 1
-            logger.info(
-                "📉 %s подешевел %s → %s ⭐", listing.slug, old, listing.price_stars
-            )
 
     def _stale_profile(self):
         """Тема, куда уходят долгожители. None — такой темы не заведено."""

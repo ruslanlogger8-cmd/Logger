@@ -82,7 +82,6 @@ class Config:
     only_stars: bool  # лоты за TON не берём вообще
     owner_lookup_limit: int  # сколько скрытых продавцов пробивать за круг
     heartbeat_minutes: int  # молчание дольше — отчёт в чат; 0 — выключено
-    price_drop_pct: float  # оповещать, когда лот подешевел на N%; 0 — выключено
     stale_days: int        # лот висит N суток и не продан; 0 — не напоминать
     market_interval: float
     send_batch: int
@@ -189,8 +188,6 @@ def load_config() -> Config:
         only_stars=os.environ.get("ONLY_STARS", "1") == "1",
         owner_lookup_limit=int(os.environ.get("OWNER_LOOKUP_LIMIT", 150)),
         heartbeat_minutes=int(os.environ.get("HEARTBEAT_MINUTES", 30)),
-        # Карточки «цена снижена» по умолчанию выключены: PRICE_DROP_PCT=10 вернёт
-        price_drop_pct=float(os.environ.get("PRICE_DROP_PCT", 0)),
         # Напоминания «висит N дней» по умолчанию выключены: STALE_DAYS=3 вернёт
         stale_days=int(os.environ.get("STALE_DAYS", 0)),
         market_interval=float(os.environ.get("MARKET_INTERVAL", 30)),
