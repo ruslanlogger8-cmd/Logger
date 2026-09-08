@@ -77,8 +77,18 @@ class GiftWatcher:
         )
 
         last_report = time.monotonic()
+        failed = 0
         while True:
-            found = await self._poll_round()
+            try:
+                found = await self._poll_round()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # сеть отвалилась — круг пропускаем, но живём
+                failed += 1
+                logger.exception("Круг сорвался (%s подряд): %s", failed, exc)
+                await asyncio.sleep(min(30 * failed, 300))
+                continue
+            failed = 0
             if found:
                 total, matched = self.storage.stats()
                 logger.info("Круг: +%s новых. Всего в базе %s, под фильтр %s", found, total, matched)
@@ -86,7 +96,10 @@ class GiftWatcher:
             if self.config.stats_interval > 0 and (
                 time.monotonic() - last_report >= self.config.stats_interval
             ):
-                await self._report()
+                try:
+                    await self._report()
+                except Exception as exc:  # сводка не повод останавливать опрос
+                    logger.warning("Сводку не отправил: %s", exc)
                 last_report = time.monotonic()
 
             await asyncio.sleep(self.config.poll_interval)

@@ -22,6 +22,13 @@ logger = logging.getLogger(__name__)
 PAGE_SIZE = 50
 PROGRESS_EVERY = 50  # через сколько коллекций отчитываться о ходе круга
 COLD_SLICES = 5      # за сколько кругов полностью обходятся «холодные»
+RETRY_DELAY = 30     # пауза после сорванного круга, растёт с каждым подряд
+MAX_RETRY_DELAY = 300
+
+
+def retry_delay(failures: int) -> float:
+    """Пауза после сорванного круга: растёт с каждым подряд, но не бесконечно."""
+    return min(RETRY_DELAY * max(1, failures), MAX_RETRY_DELAY)
 STALE_PROFILE = "__stale__"  # метка, что о долгожителе уже сообщали
 
 
@@ -174,9 +181,10 @@ class MarketWatcher:
         from scoring import Scorer
 
         self.scorer = Scorer()
+        self._failed_rounds = 0  # сорванные круги подряд: пауза растёт от них
 
     async def run(self) -> None:
-        self._gift_ids = await self._load_gift_ids()
+        self._gift_ids = await self._load_gift_ids_stubborn()
         logger.info(
             "Маркет: %s коллекций, цена %s-%s ⭐, коллекция от %s TON, "
             "продавец — подарков %s-%s, уровень %s-%s",
@@ -188,30 +196,52 @@ class MarketWatcher:
         if self.config.only_stars:
             logger.info("Маркет: беру только лоты за звёзды, TON-лоты пропускаю")
         while True:
-            self.stats = ScanStats()
-            self._slug_budget = self.config.owner_lookup_limit
-            self._lots_by_owner.clear()
-            self._reload_scorer()
-
-            order = self._scan_order()
-            for index, gift_id in enumerate(order, 1):
-                try:
-                    await self._scan(gift_id)
-                except RPCError as exc:
-                    logger.warning("Маркет %s: %s", gift_id, exc)
-                # Круг идёт минутами — показываем, что обход не завис
-                if index % PROGRESS_EVERY == 0:
-                    logger.info("Обход %s/%s: %s", index, len(order), self.stats.line())
-                await asyncio.sleep(self.config.market_request_delay)
-
-            self.last_round = self.stats
-            logger.info("Круг (%s коллекций): %s", len(order), self.stats.line())
-            if self.stats.seen and self.stats.unknown_currency == self.stats.seen:
-                logger.warning(
-                    "Валюта лотов не видна — обнови telethon (pip install -U telethon), "
-                    "иначе лоты за TON не отличить от звёздных"
+            try:
+                await self._round()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # Связь с Telegram рвётся, и telethon отдаёт это как ValueError
+                # («Request was unsuccessful N time(s)»). Логгеру из-за этого
+                # падать нельзя: подождём и пойдём на следующий круг
+                self._failed_rounds += 1
+                logger.exception(
+                    "Круг сорвался (%s подряд): %s", self._failed_rounds, exc
                 )
+                await asyncio.sleep(retry_delay(self._failed_rounds))
+                continue
+            self._failed_rounds = 0
             await asyncio.sleep(self.config.market_interval)
+
+    async def _round(self) -> None:
+        """Один обход маркета: коллекция за коллекцией."""
+        self.stats = ScanStats()
+        self._slug_budget = self.config.owner_lookup_limit
+        self._lots_by_owner.clear()
+        self._reload_scorer()
+
+        order = self._scan_order()
+        for index, gift_id in enumerate(order, 1):
+            try:
+                await self._scan(gift_id)
+            except asyncio.CancelledError:
+                raise
+            except RPCError as exc:
+                logger.warning("Маркет %s: %s", gift_id, exc)
+            except Exception as exc:  # обрыв связи на одной коллекции — не конец круга
+                logger.warning("Маркет %s сорвался: %s", gift_id, exc)
+            # Круг идёт минутами — показываем, что обход не завис
+            if index % PROGRESS_EVERY == 0:
+                logger.info("Обход %s/%s: %s", index, len(order), self.stats.line())
+            await asyncio.sleep(self.config.market_request_delay)
+
+        self.last_round = self.stats
+        logger.info("Круг (%s коллекций): %s", len(order), self.stats.line())
+        if self.stats.seen and self.stats.unknown_currency == self.stats.seen:
+            logger.warning(
+                "Валюта лотов не видна — обнови telethon (pip install -U telethon), "
+                "иначе лоты за TON не отличить от звёздных"
+            )
 
     def _reload_scorer(self) -> None:
         """Пересобираем оценку каждый круг: отметки приходят по ходу работы."""
@@ -269,6 +299,25 @@ class MarketWatcher:
             raise RuntimeError("Каталог подарков пуст — проверь версию telethon")
         return ids
 
+    async def _load_gift_ids_stubborn(self) -> list[int]:
+        """Каталог на старте: связи может не быть, ждём её, а не падаем."""
+        attempt = 0
+        while True:
+            try:
+                return await self._load_gift_ids()
+            except asyncio.CancelledError:
+                raise
+            except RuntimeError:  # старый telethon — ждать бессмысленно
+                raise
+            except Exception as exc:
+                attempt += 1
+                delay = retry_delay(attempt)
+                logger.warning(
+                    "Каталог подарков не пришёл (%s попытка): %s. Жду %.0f сек",
+                    attempt, exc, delay,
+                )
+                await asyncio.sleep(delay)
+
     async def _scan(self, gift_id: int) -> int:
         """Первая страница витрины: сортировка по дате, новые лоты сверху."""
         request = getattr(functions.payments, "GetResaleStarGiftsRequest", None)
@@ -308,8 +357,12 @@ class MarketWatcher:
                     found += await self._handle_profiles(listing)
                 elif await self._handle(listing):
                     found += 1
+            except asyncio.CancelledError:
+                raise
             except RPCError as exc:
                 logger.warning("Лот %s: %s", listing.slug, exc)
+            except Exception as exc:  # обрыв связи — пропускаем лот, идём дальше
+                logger.warning("Лот %s сорвался: %s", listing.slug, exc)
 
         await self._send_price_drops()
         await self._send_stale()
