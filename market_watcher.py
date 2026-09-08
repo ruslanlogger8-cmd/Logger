@@ -17,6 +17,8 @@ except ImportError:  # pragma: no cover
     functions = None
     RPCError = Exception
 
+from card import seller_username
+
 logger = logging.getLogger(__name__)
 
 PAGE_SIZE = 50
@@ -43,6 +45,7 @@ class ScanStats:
     filtered: int = 0
     floor: int = 0
     owner: int = 0
+    no_username: int = 0
     retry: int = 0
     sent: int = 0
     # На каком именно фильтре по продавцу лот умер: «не в сети» — 40 и так далее
@@ -62,8 +65,8 @@ class ScanStats:
         text = (
             f"лотов {self.seen}, уже знаем {self.known}, за TON {self.ton}, "
             f"мимо фильтров {self.filtered}, по флору {self.floor}, "
-            f"по продавцу {self.owner}, отложено {self.retry}, "
-            f"отправлено {self.sent}"
+            f"по продавцу {self.owner}, без ника {self.no_username}, "
+            f"отложено {self.retry}, отправлено {self.sent}"
         )
         reasons = self.reasons_line()
         return f"{text}\nПродавцы отсеялись: {reasons}" if reasons else text
@@ -452,6 +455,12 @@ class MarketWatcher:
             return 0
         owner = self._with_lot_count(owner)
 
+        if not seller_username(listing, owner):
+            # Ника нет — написать продавцу нечем, карточка бесполезна
+            self.stats.no_username += 1
+            self.storage.save_listing(listing, False)
+            return 0
+
         rejected = {
             p.name: p.reject_reason(owner, listing.owner_name) for p in candidates
         }
@@ -628,6 +637,8 @@ class MarketWatcher:
             profile = self._profile_of(listing.slug)
             # Ник и прошлый исход берём из снимка признаков этого же лота
             row = self.storage.signals_of([listing.slug]).get(listing.slug) or {}
+            if not (row.get("seller") or "").strip():
+                continue  # ника нет — писать продавцу нечем
             text, markup = price_drop_card(
                 listing, old, self.notifier.emoji,
                 brand=self.notifier.brand, timezone=self.notifier.timezone,
@@ -717,6 +728,11 @@ class MarketWatcher:
                 self.config.owner_gifts_range, self.config.owner_level_range
             ):
                 matched = False
+
+        if matched and not seller_username(listing, profile):
+            # Ника нет — написать продавцу нечем, карточка бесполезна
+            self.stats.no_username += 1
+            matched = False
 
         self.storage.save_listing(
             listing,

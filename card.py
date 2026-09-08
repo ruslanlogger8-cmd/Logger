@@ -415,17 +415,27 @@ def plain_keyboard(markup: dict) -> dict:
     }
 
 
+def seller_username(listing, owner=None) -> str:
+    """@ник продавца без собачки. Пусто — писать некому.
+
+    Числовой id за ник не считаем: по нему диалог не открыть, а карточка без
+    кнопки «Написать» бесполезна.
+    """
+    for raw in (getattr(owner, "username", ""), getattr(listing, "owner_name", "")):
+        name = (raw or "").strip().lstrip("@")
+        if name and not name.isdigit():
+            return name
+    return ""
+
+
 def _seller_line(listing, owner) -> str:
     """Только @ник — по нему открывается диалог.
 
     Ника нет — строки нет вовсе: числовой id ни на что не кликается и в
     карточке бесполезен, продавца в таком случае видно на странице подарка.
     """
-    name = getattr(owner, "username", "") or getattr(listing, "owner_name", "") or ""
-    name = name.strip().lstrip("@")
-    if not name or name.isdigit():
-        return ""
-    return f"@{html.escape(name)}"
+    name = seller_username(listing, owner)
+    return f"@{html.escape(name)}" if name else ""
 
 
 def _now(timezone: str) -> str:

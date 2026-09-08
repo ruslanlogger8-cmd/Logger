@@ -256,6 +256,12 @@ class GiftWatcher:
                     f"вне {self.config.owner_gifts_range} / {self.config.owner_level_range}"
                 )
 
+        if matched and not (gift.owner_username or getattr(profile, "username", "")):
+            # Ника нет — написать продавцу нечем, карточка бесполезна
+            matched = False
+            self.counters["owner_unknown"] += 1
+            reasons.append("у продавца нет @ника")
+
         if matched:
             self.counters["matched"] += 1
 
