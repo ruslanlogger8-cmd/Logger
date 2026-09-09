@@ -96,3 +96,43 @@ class CatalogWaitsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScanDelayTest(unittest.TestCase):
+    """Флудвейт от Telegram замедляет обход, тишина — разгоняет обратно."""
+
+    def _watcher(self, base: float = 0.5) -> MarketWatcher:
+        watcher = object.__new__(MarketWatcher)
+        watcher.config = SimpleNamespace(market_request_delay=base)
+        watcher._scan_delay = base
+        watcher._calm = 0
+        watcher._floods = 0
+        return watcher
+
+    def test_flood_slows_the_scan_down(self) -> None:
+        watcher = self._watcher()
+        watcher._tune_delay(market_watcher.FLOOD_SIGN + 1)
+        self.assertGreater(watcher._scan_delay, 0.5)
+        self.assertEqual(watcher._floods, 1)
+
+    def test_delay_never_grows_forever(self) -> None:
+        watcher = self._watcher()
+        for _ in range(100):
+            watcher._tune_delay(market_watcher.FLOOD_SIGN + 1)
+        self.assertEqual(watcher._scan_delay, market_watcher.MAX_SCAN_DELAY)
+
+    def test_calm_scan_speeds_back_up(self) -> None:
+        watcher = self._watcher()
+        watcher._tune_delay(market_watcher.FLOOD_SIGN + 1)
+        slowed = watcher._scan_delay
+
+        for _ in range(market_watcher.CALM_ROUND):
+            watcher._tune_delay(0.2)
+
+        self.assertLess(watcher._scan_delay, slowed)
+
+    def test_never_faster_than_configured(self) -> None:
+        watcher = self._watcher(base=0.5)
+        for _ in range(10 * market_watcher.CALM_ROUND):
+            watcher._tune_delay(0.1)
+        self.assertEqual(watcher._scan_delay, 0.5)

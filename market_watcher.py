@@ -26,6 +26,15 @@ PROGRESS_EVERY = 50  # через сколько коллекций отчиты
 COLD_SLICES = 5      # за сколько кругов полностью обходятся «холодные»
 RETRY_DELAY = 30     # пауза после сорванного круга, растёт с каждым подряд
 MAX_RETRY_DELAY = 300
+# Telegram отвечает флудвейтом, когда витрину просят слишком часто. Telethon
+# пережидает его сам, но молча — и круг растягивается на минуты. Поэтому паузу
+# между коллекциями подбираем на ходу: поймали флуд — замедлились, тихо —
+# потихоньку разгоняемся обратно
+FLOOD_SIGN = 2.0     # запрос дольше этого — значит внутри был флудвейт
+SLOW_DOWN = 1.6      # во столько раз увеличиваем паузу после флуда
+SPEED_UP = 0.9       # и во столько уменьшаем, когда всё спокойно
+CALM_ROUND = 25      # столько чистых запросов подряд — можно разгоняться
+MAX_SCAN_DELAY = 3.0
 
 
 def retry_delay(failures: int) -> float:
@@ -184,6 +193,10 @@ class MarketWatcher:
 
         self.scorer = Scorer()
         self._failed_rounds = 0  # сорванные круги подряд: пауза растёт от них
+        # Пауза между коллекциями: стартуем с настроенной и правим по флудвейтам
+        self._scan_delay = max(0.1, float(config.market_request_delay))
+        self._calm = 0           # запросов подряд без флуда
+        self._floods = 0         # сколько флудвейтов поймали за круг
 
     async def run(self) -> None:
         self._gift_ids = await self._load_gift_ids_stubborn()
@@ -223,7 +236,9 @@ class MarketWatcher:
         self._reload_scorer()
 
         order = self._scan_order()
+        self._floods = 0
         for index, gift_id in enumerate(order, 1):
+            started = monotonic()
             try:
                 await self._scan(gift_id)
             except asyncio.CancelledError:
@@ -232,18 +247,46 @@ class MarketWatcher:
                 logger.warning("Маркет %s: %s", gift_id, exc)
             except Exception as exc:  # обрыв связи на одной коллекции — не конец круга
                 logger.warning("Маркет %s сорвался: %s", gift_id, exc)
+            self._tune_delay(monotonic() - started)
             # Круг идёт минутами — показываем, что обход не завис
             if index % PROGRESS_EVERY == 0:
                 logger.info("Обход %s/%s: %s", index, len(order), self.stats.line())
-            await asyncio.sleep(self.config.market_request_delay)
+            await asyncio.sleep(self._scan_delay)
 
         self.last_round = self.stats
-        logger.info("Круг (%s коллекций): %s", len(order), self.stats.line())
+        logger.info(
+            "Круг (%s коллекций, пауза %.2f сек, флудвейтов %s): %s",
+            len(order), self._scan_delay, self._floods, self.stats.line(),
+        )
         if self.stats.seen and self.stats.unknown_currency == self.stats.seen:
             logger.warning(
                 "Валюта лотов не видна — обнови telethon (pip install -U telethon), "
                 "иначе лоты за TON не отличить от звёздных"
             )
+
+    def _tune_delay(self, spent: float) -> None:
+        """Подбираем паузу между коллекциями по времени последнего запроса.
+
+        Внутри долгого запроса сидит флудвейт: telethon пережидает его сам, и
+        обход из-за этого встаёт. Замедлиться на полсекунды дешевле, чем ждать
+        полминуты штрафа, поэтому реагируем сразу, а разгоняемся осторожно.
+        """
+        if spent >= FLOOD_SIGN:
+            self._floods += 1
+            self._calm = 0
+            self._scan_delay = min(MAX_SCAN_DELAY, self._scan_delay * SLOW_DOWN)
+            if self._floods in (1, 10, 50):
+                logger.info(
+                    "Telegram просит не частить: пауза между коллекциями %.2f сек",
+                    self._scan_delay,
+                )
+            return
+
+        self._calm += 1
+        if self._calm >= CALM_ROUND:
+            self._calm = 0
+            floor = max(0.1, float(self.config.market_request_delay))
+            self._scan_delay = max(floor, self._scan_delay * SPEED_UP)
 
     def _reload_scorer(self) -> None:
         """Пересобираем оценку каждый круг: отметки приходят по ходу работы."""

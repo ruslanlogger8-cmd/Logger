@@ -197,7 +197,7 @@ def load_config() -> Config:
         # Темп выдачи карточек: сколько штук и как часто
         send_batch=int(os.environ.get("SEND_BATCH", 8)),
         send_interval=float(os.environ.get("SEND_INTERVAL", 8)),
-        market_request_delay=float(os.environ.get("MARKET_REQUEST_DELAY", 0.3)),
+        market_request_delay=float(os.environ.get("MARKET_REQUEST_DELAY", 0.5)),
         upgrades_mode=upgrades_mode,
         owner_filter=owner_filter,
         # 1 — отсеивать подарки, чей владелец закрыт приватностью
