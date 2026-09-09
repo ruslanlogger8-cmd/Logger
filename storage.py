@@ -317,6 +317,22 @@ class Storage:
         )
         self.conn.commit()
 
+    def seller_seen_by_name(self, username: str) -> int:
+        """Сколько лотов этого ника уже показывали.
+
+        Запасной ключ к истории: id продавца известен не всегда — витрина его
+        скрывает, — а ник виден в карточке. Без этого один и тот же человек
+        приходил снова и снова.
+        """
+        username = (username or "").strip().lstrip("@").lower()
+        if not username:
+            return 0
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM lot_signals WHERE lower(seller) = ?",
+            (username,),
+        ).fetchone()
+        return row["n"] if row else 0
+
     def seller_history(self, owner_id) -> tuple[int, str]:
         """Сколько раз этому продавцу уже показывали лот и чем кончилось.
 

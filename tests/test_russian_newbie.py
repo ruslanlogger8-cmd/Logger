@@ -137,6 +137,16 @@ class SeenBeforeTest(unittest.TestCase):
         self.assertEqual(self._sell(watcher, "A-1"), ["Все"], "первый лот идёт")
         self.assertEqual(self._sell(watcher, "A-2"), [], "второй — уже нет")
 
+    def test_hidden_id_does_not_open_the_door(self) -> None:
+        """Витрина скрыла id продавца — узнаём его по нику и второй раз не шлём."""
+        watcher = self._watcher(self._topics(True))
+        self.assertEqual(self._sell(watcher, "C-1"), ["Все"])
+
+        # id того же человека в следующий раз не пришёл
+        self.storage.conn.execute("UPDATE lot_signals SET owner_id = NULL")
+        self.storage.conn.commit()
+        self.assertEqual(self._sell(watcher, "C-2"), [], "ник его выдаёт")
+
     def test_without_the_flag_the_seller_comes_back(self) -> None:
         watcher = self._watcher(self._topics(False))
         self.assertEqual(self._sell(watcher, "B-1"), ["Все"])

@@ -541,6 +541,11 @@ class MarketWatcher:
         # Продавец, чей лот уже уходил в темы, первый раз не продаёт
         seller_id = getattr(owner, "user_id", None) or listing.owner_id
         seen_lots, last_result = self.storage.seller_history(seller_id)
+        if not seen_lots:
+            # id продавца витрина отдаёт не всегда — тогда ищем по нику
+            seen_lots = self.storage.seller_seen_by_name(
+                seller_username(listing, owner)
+            )
         if seen_lots and candidates:
             fresh = [p for p in candidates if not p.new_seller]
             if not fresh:
