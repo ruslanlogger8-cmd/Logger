@@ -193,11 +193,11 @@ def load_config() -> Config:
         heartbeat_minutes=int(os.environ.get("HEARTBEAT_MINUTES", 30)),
         # Напоминания «висит N дней» по умолчанию выключены: STALE_DAYS=3 вернёт
         stale_days=int(os.environ.get("STALE_DAYS", 0)),
-        market_interval=float(os.environ.get("MARKET_INTERVAL", 30)),
+        market_interval=float(os.environ.get("MARKET_INTERVAL", 10)),
         # Темп выдачи карточек: сколько штук и как часто
-        send_batch=int(os.environ.get("SEND_BATCH", 5)),
-        send_interval=float(os.environ.get("SEND_INTERVAL", 20)),
-        market_request_delay=float(os.environ.get("MARKET_REQUEST_DELAY", 0.5)),
+        send_batch=int(os.environ.get("SEND_BATCH", 8)),
+        send_interval=float(os.environ.get("SEND_INTERVAL", 8)),
+        market_request_delay=float(os.environ.get("MARKET_REQUEST_DELAY", 0.3)),
         upgrades_mode=upgrades_mode,
         owner_filter=owner_filter,
         # 1 — отсеивать подарки, чей владелец закрыт приватностью
