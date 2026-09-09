@@ -375,7 +375,7 @@ class ProfileRoutingTest(unittest.TestCase):
             # Платные сообщения — это плата за каждую попытку заговорить
             self.assertTrue(topic.free_messages, f"{topic.name}: писать бесплатно")
             # Всё остальное снято: каждый лишний фильтр резал поток
-            self.assertFalse(topic.russian_only, topic.name)
+            self.assertTrue(topic.russian_only, topic.name)
             self.assertFalse(topic.has_username, topic.name)
             self.assertFalse(topic.new_account, topic.name)
             self.assertFalse(topic.online_now, topic.name)

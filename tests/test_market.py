@@ -73,7 +73,8 @@ class FakeOwnerChecker:
         # Продавец по умолчанию проходит отбор: в сети, с единственным лотом,
         # аккаунт свежий (id из диапазона регистраций 2025 года)
         return OwnerProfile(
-            username=self.usernames.get(user, str(user)),
+            # По умолчанию продавец русскоязычный: темы берут только таких
+            username=self.usernames.get(user, f"ivan{user}"),
             nft_gifts=data[0], level=data[1], user_id=NEW_ACCOUNT_ID + user,
             on_sale=1, seen_days=0, online=True, has_photo=True,
         )
