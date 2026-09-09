@@ -1,0 +1,98 @@
+"""Оценка «не в теме»: кого логгер поднимает наверх ленты."""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from types import SimpleNamespace
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import naive  # noqa: E402
+from dispatcher import _chance  # noqa: E402
+
+NEW_ACCOUNT = 7_900_000_000
+OLD_ACCOUNT = 100_000_000
+
+
+def owner(**fields):
+    base = dict(
+        username="nastya", first_name="Настя", last_name="", about="",
+        is_premium=False, level=0, nft_gifts=1, on_sale=1,
+        user_id=NEW_ACCOUNT, has_photo=True,
+    )
+    base.update(fields)
+    return SimpleNamespace(**base)
+
+
+def lot(price: int = 700):
+    return SimpleNamespace(price_stars=price)
+
+
+class ScoreTest(unittest.TestCase):
+    def test_green_seller_scores_high(self) -> None:
+        value = naive.score(owner(), lot(700), floor_stars=1000)
+        self.assertGreaterEqual(value, naive.HIGH)
+        self.assertEqual(naive.label(value), "совсем не в теме")
+
+    def test_trader_falls_to_the_bottom(self) -> None:
+        pro = owner(
+            username="nft_shop", about="скупка подарков, гарант",
+            is_premium=True, level=8, nft_gifts=40, on_sale=6,
+            user_id=OLD_ACCOUNT,
+        )
+        value = naive.score(pro, lot(1000), floor_stars=1000)
+        self.assertEqual(value, 0)
+        self.assertEqual(naive.label(value), "")
+
+    def test_discount_lifts_the_score(self) -> None:
+        cheap = naive.score(owner(), lot(500), floor_stars=1000)
+        market = naive.score(owner(), lot(1000), floor_stars=1000)
+        self.assertGreater(cheap, market, "дешевле флора — интереснее")
+
+    def test_price_above_the_floor_is_not_punished(self) -> None:
+        """Дорогой ценник — не признак опыта: новичок тоже мажет мимо."""
+        expensive = naive.score(owner(), lot(3000), floor_stars=1000)
+        self.assertGreater(expensive, 0)
+
+    def test_unknown_floor_still_scores(self) -> None:
+        self.assertGreater(naive.score(owner(), lot(700), floor_stars=None), 0)
+
+    def test_no_owner_no_score(self) -> None:
+        self.assertEqual(naive.score(None), 0)
+
+    def test_score_stays_in_range(self) -> None:
+        for profile in (owner(), owner(is_premium=True, level=9, nft_gifts=99)):
+            value = naive.score(profile, lot(100), floor_stars=1000)
+            self.assertGreaterEqual(value, 0)
+            self.assertLessEqual(value, 100)
+
+    def test_shop_without_a_photo_loses_points(self) -> None:
+        with_photo = naive.score(owner(), lot(700), floor_stars=1000)
+        without = naive.score(owner(has_photo=False), lot(700), floor_stars=1000)
+        self.assertLess(without, with_photo)
+
+
+class QueueOrderTest(unittest.TestCase):
+    """Очередь отправки: зелёный продавец уходит раньше опытного."""
+
+    def _card(self, naive_score: int, chance: float | None = None):
+        return (SimpleNamespace(naive=naive_score, sale_chance=chance, priority=0.5),)
+
+    def test_green_goes_first(self) -> None:
+        cards = [self._card(10), self._card(90), self._card(50)]
+        cards.sort(key=_chance, reverse=True)
+        self.assertEqual([card[0].naive for card in cards], [90, 50, 10])
+
+    def test_chance_still_matters(self) -> None:
+        """При равной наивности вперёд идёт тот, у кого выше шанс сделки."""
+        low = self._card(50, chance=0.1)
+        high = self._card(50, chance=0.9)
+        self.assertGreater(_chance(high), _chance(low))
+
+    def test_card_without_the_field_does_not_break(self) -> None:
+        self.assertIsInstance(_chance((SimpleNamespace(),)), float)
+
+
+if __name__ == "__main__":
+    unittest.main()

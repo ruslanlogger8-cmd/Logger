@@ -19,15 +19,17 @@ logger = logging.getLogger(__name__)
 def _chance(card: tuple) -> float:
     """Чем выше, тем раньше уходит карточка.
 
-    Есть посчитанный по отметкам шанс сделки — идём по нему. Пока отметок мало,
-    берём грубый приоритет: новичок вперёд опытного. Нет ни того, ни другого —
-    все равны, и порядок не меняется.
+    Первым делом смотрим, насколько продавец не разбирается в подарках: с ним
+    сделка и быстрее, и дешевле, а лента живёт секундами. Дальше — посчитанный
+    по отметкам шанс сделки, и уже потом грубый приоритет.
     """
     listing = card[0]
+    naive = getattr(listing, "naive", 0) / 100
     chance = getattr(listing, "sale_chance", None)
-    if chance is not None:
-        return chance
-    return getattr(listing, "priority", 0.5)
+    if chance is None:
+        chance = getattr(listing, "priority", 0.5)
+    # Наивность весит больше: она видна сразу, а шанс сделки — оценка задним числом
+    return naive * 2 + chance
 
 
 class SendQueue:

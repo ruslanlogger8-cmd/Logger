@@ -115,6 +115,7 @@ class Listing:
     seller_lots: int = 0                  # сколько лотов этого продавца уже показывали
     seller_result: str = ""               # чем кончился прошлый разговор с ним
     listed_days: int = 0                  # сколько суток лот висит на маркете
+    naive: int = 0                        # 0-100: насколько продавец не в теме
 
     @property
     def url(self) -> str:
@@ -560,8 +561,11 @@ class MarketWatcher:
         row = signals_row(listing.slug, profile.name, listing, owner, floor_stars)
         # Тому, кому уже писали, второе холодное сообщение только вредит
         seen_lots, last_result = self.storage.seller_history(row["owner_id"])
+        from naive import score as naive_score
+
         listing = replace(
             listing,
+            naive=naive_score(owner, listing, floor_stars),
             sale_chance=self.scorer.score(row),
             chance_note=self.scorer.explain(row),
             # Пока отметок мало, порядок в очереди задаёт грубый приоритет:
@@ -575,9 +579,9 @@ class MarketWatcher:
         self.storage.save_collection_hit(listing.gift_id)
         self.storage.save_signals(listing.slug, profile.name, listing, owner, floor_stars)
         logger.info(
-            "💎 [%s] %s — %s ⭐ (флор %s TON)",
+            "💎 [%s] %s — %s ⭐ (флор %s TON, новичок %s%%)",
             profile.name, listing.title, listing.price_stars,
-            f"{floor_ton:.1f}" if floor_ton else "?",
+            f"{floor_ton:.1f}" if floor_ton else "?", listing.naive,
         )
         await self._deliver(listing, owner, floor_ton, profile, price_ton, floor_stars)
         self.stats.sent += 1

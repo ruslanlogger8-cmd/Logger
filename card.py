@@ -183,6 +183,13 @@ def format_card(
             f"{emoji.render('price')} Минимальная цена: {emoji.stars(floor_stars)}"
         )
 
+    # Продавец, который явно не в теме, — главная причина открыть карточку
+    from naive import label as naive_label
+
+    note = naive_label(getattr(listing, "naive", 0))
+    if note:
+        lines.append(f"{emoji.render('info')} Продавец: {note}")
+
     if not vip_until:
         lines.append(listing.url)
 
