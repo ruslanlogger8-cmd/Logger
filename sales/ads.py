@@ -1,8 +1,8 @@
 """Реклама в боте: тарифы размещения и их цены.
 
-Пост уходит в ту же группу, куда логгер шлёт находки. Платят звёздами или
-TON — как за подписку, поэтому и устроено всё так же: план, цена, срок.
-Закреп меряем часами: сутки в шапке группы стоят дороже одиночного поста.
+Пост уходит в личку каждому, кто писал боту, — там его точно прочитают, в
+отличие от ленты группы. Платят звёздами или TON, как за подписку, поэтому и
+устроено всё так же: план и цена. Закреп поднимает пост в шапку диалога.
 """
 from __future__ import annotations
 
@@ -13,20 +13,15 @@ AD_PREFIX = "ad"  # так помечаем рекламные заказы ср
 
 @dataclass(frozen=True)
 class AdPlan:
-    id: str            # ad:post, ad:day, ad:week
+    id: str        # ad:post, ad:pin
     name: str
-    pin_hours: int     # 0 — пост без закрепа
+    pin: bool      # закреплять ли пост в диалоге у каждого
     stars: int
     ton: float
 
     @property
     def term(self) -> str:
-        if not self.pin_hours:
-            return "без закрепа"
-        if self.pin_hours % 24 == 0:
-            days = self.pin_hours // 24
-            return f"закреп {days} дн." if days > 1 else "закреп на сутки"
-        return f"закреп {self.pin_hours} ч."
+        return "с закрепом в диалоге" if self.pin else "без закрепа"
 
     def price_label(self, emoji=None) -> str:
         """Цена одной строкой — как у тарифов подписки."""
@@ -40,9 +35,8 @@ class AdPlan:
 
 
 PLANS: tuple[AdPlan, ...] = (
-    AdPlan(f"{AD_PREFIX}:post", "Пост в группе", 0, 300, 3),
-    AdPlan(f"{AD_PREFIX}:day", "Пост + закреп на сутки", 24, 900, 9),
-    AdPlan(f"{AD_PREFIX}:week", "Пост + закреп на неделю", 168, 3000, 30),
+    AdPlan(f"{AD_PREFIX}:post", "Пост всем в боте", False, 300, 3),
+    AdPlan(f"{AD_PREFIX}:pin", "Пост всем + закреп", True, 900, 9),
 )
 
 MAX_AD_LEN = 700

@@ -36,6 +36,7 @@ def actions(payload: dict) -> list[str]:
 class FakeBot:
     def __init__(self, blocked: set[int] | None = None) -> None:
         self.sent: list[tuple[int, str]] = []
+        self.pinned: list[tuple[int, int]] = []
         self.blocked = blocked or set()
 
     async def send_message(self, chat_id, text, **fields):
@@ -43,6 +44,9 @@ class FakeBot:
             raise RuntimeError("bot was blocked by the user")
         self.sent.append((chat_id, text))
         return SimpleNamespace(message_id=len(self.sent))
+
+    async def pin_chat_message(self, chat_id, message_id, **fields):
+        self.pinned.append((chat_id, message_id))
 
 
 class FakeSales(SimpleNamespace):
@@ -130,7 +134,7 @@ class AdsTest(unittest.TestCase):
         )
 
     def test_order_goes_paid_review_published(self) -> None:
-        ad = self.store.create_ad(7, "ad:day", "stars", "nastya")
+        ad = self.store.create_ad(7, "ad:pin", "stars", "nastya")
         self.assertEqual(self.store.ad_awaiting_text(7).id, ad.id)
 
         self.assertTrue(self.store.set_ad_text(ad.id, "Продаю подарки"))
@@ -224,6 +228,45 @@ class AdminViewTest(unittest.TestCase):
     def test_ordinary_user_has_no_modes(self) -> None:
         self.assertEqual(self.sales.view_mode(7), "user")
         self.assertFalse(self.sales.acts_as_admin(7))
+
+
+class AdDeliveryTest(unittest.TestCase):
+    """Реклама уходит в личку каждому, а не в группу."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = SalesStore(Path(self.tmp.name) / "sales.db")
+        self.addCleanup(self.store.close)
+        for user_id in (7, 8):
+            self.store.remember(user_id)
+        self.sales = make_sales(self.store)
+        self.sales.publish_ad = SalesBot.publish_ad.__get__(self.sales)
+
+    def test_post_goes_to_every_user(self) -> None:
+        ad = self.store.create_ad(9, "ad:post", "stars")
+        self.store.set_ad_text(ad.id, "Куплю подарки")
+
+        delivered, failed = asyncio.run(self.sales.publish_ad(self.store.ad(ad.id)))
+
+        self.assertEqual((delivered, failed), (2, 0))
+        self.assertEqual(
+            sorted(chat for chat, _ in self.sales.bot.sent), [7, 8],
+        )
+        self.assertNotIn(
+            self.sales.config.chat_id,
+            [chat for chat, _ in self.sales.bot.sent],
+            "в группу реклама больше не идёт",
+        )
+        self.assertEqual(self.sales.bot.pinned, [], "этот план без закрепа")
+
+    def test_pin_plan_pins_in_every_chat(self) -> None:
+        ad = self.store.create_ad(9, "ad:pin", "ton")
+        self.store.set_ad_text(ad.id, "Куплю подарки")
+
+        asyncio.run(self.sales.publish_ad(self.store.ad(ad.id)))
+
+        self.assertEqual(sorted(chat for chat, _ in self.sales.bot.pinned), [7, 8])
 
 
 if __name__ == "__main__":

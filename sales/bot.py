@@ -498,28 +498,16 @@ class SalesBot:
         logger.info("Реклама %s оплачена: %s (%s)", ad.id, plan.id, method)
         self.notify_admins(f"Реклама {method}: {user_id}, {plan.name} — ждём текст")
 
-    async def publish_ad(self, ad) -> bool:
-        """Публикуем пост в группе и закрепляем, если размещение с закрепом."""
+    async def publish_ad(self, ad) -> tuple[int, int]:
+        """Рассылаем пост всем, кто писал боту. Вернём: дошло, не дошло.
+
+        В личке рекламу читают, в ленте группы она тонет между карточками —
+        поэтому размещение идёт именно в бота.
+        """
         from sales.ads import plan_by_id
 
         plan = plan_by_id(ad.plan)
-        try:
-            sent = await self.bot.send_message(
-                self.config.chat_id, ad.text, parse_mode="HTML",
-                disable_web_page_preview=False,
-            )
-        except Exception as exc:
-            logger.exception("Рекламу %s не опубликовал: %s", ad.id, exc)
-            return False
-
-        if plan is not None and plan.pin_hours:
-            try:
-                await self.bot.pin_chat_message(
-                    self.config.chat_id, sent.message_id, disable_notification=True
-                )
-            except Exception as exc:  # без закрепа пост всё равно вышел
-                logger.warning("Рекламу %s не закрепил: %s", ad.id, exc)
-        return True
+        return await broadcast(self, ad.text, pin=bool(plan and plan.pin))
 
     def notify_admins(self, text: str) -> None:
         for admin in self.config.admin_ids:
@@ -979,8 +967,8 @@ def ads_pitch(sales: "SalesBot") -> str:
     """Что покупает рекламодатель — коротко, без воды."""
     return (
         f"{badge(sales, 'messages')} <b>Реклама в боте</b>\n\n"
-        f"{badge(sales, 'users')} Твой пост увидит вся группа логгера: "
-        "люди, которые каждый день покупают NFT-подарки.\n"
+        f"{badge(sales, 'users')} Твой пост уйдёт в личку каждому, кто "
+        "пользуется логгером, — там его прочитают, а не пролистают.\n"
         f"{badge(sales, 'ok')} Текст, ссылки и эмодзи — как пришлёшь, "
         "так и опубликуем.\n"
         f"{badge(sales, 'clock')} Публикуем после проверки, обычно в течение часа.\n\n"
@@ -1578,7 +1566,7 @@ def admin_keyboard(sales: "SalesBot") -> dict:
             _button(sales, "star", "Реклама", callback_data="a:ads"),
         ],
         [
-            _button(sales, "note", "Пост в группу", callback_data="a:post"),
+            _button(sales, "note", "Пост в боте", callback_data="a:post"),
             _button(sales, "user", "Сменить режим", callback_data="view"),
         ],
         [_button(sales, "note", "Копия подписок", callback_data="a:backup")],
@@ -1839,24 +1827,28 @@ async def admin_ad_publish(callback: CallbackQuery, sales: SalesBot) -> None:
         await callback.answer("Заявка уже закрыта", show_alert=True)
         return
 
-    if not await sales.publish_ad(ad):
-        await callback.answer("Не смог опубликовать, смотри логи", show_alert=True)
+    await callback.answer("Рассылаю")
+    delivered, failed = await sales.publish_ad(ad)
+    if not delivered:
+        await callback.answer("Никому не дошло, смотри логи", show_alert=True)
         return
 
     sales.store.set_ad_status(ad.id, "published")
     await sales._safe_send(
         ad.user_id,
-        f"{badge(sales, 'party')} Твоя реклама опубликована в группе. Спасибо!",
+        f"{badge(sales, 'party')} Твоя реклама разослана в боте: "
+        f"{delivered} чел. Спасибо!",
         parse_mode="HTML",
     )
     await _reply(
         callback.message.edit_text, sales,
-        f"{badge(sales, 'ok')} <b>Реклама #{ad.id} опубликована</b>",
+        f"{badge(sales, 'ok')} <b>Реклама #{ad.id} разослана</b>\n\n"
+        f"{badge(sales, 'users')} Доставлено: <b>{delivered}</b>\n"
+        f"{badge(sales, 'warn')} Не дошло: {failed}",
         {"inline_keyboard": [[
             _button(sales, "back", "К заявкам", callback_data="a:ads")
         ]]},
     )
-    await callback.answer("Опубликовано")
 
 
 @router.callback_query(F.data.startswith("a:adno:"))
@@ -1897,9 +1889,9 @@ async def admin_post(callback: CallbackQuery, sales: SalesBot) -> None:
     sales.awaiting_admin[callback.from_user.id] = "post"
     await _reply(
         callback.message.edit_text, sales,
-        f"{badge(sales, 'note')} <b>Пост в группу</b>\n\n"
+        f"{badge(sales, 'note')} <b>Пост в боте</b>\n\n"
         f"{badge(sales, 'info')} Пришли текст одним сообщением — покажу и спрошу, "
-        "публиковать ли и закреплять.",
+        "куда отправить: всем в личку или в группу.",
         {"inline_keyboard": [[
             _button(sales, "back", "Отмена", callback_data="a:menu")
         ]]},
@@ -1918,27 +1910,35 @@ async def admin_post_send(callback: CallbackQuery, sales: SalesBot) -> None:
         await callback.answer("Текст потерялся, набери заново", show_alert=True)
         return
 
-    pin = callback.data.rsplit(":", 1)[1] == "1"
-    try:
-        sent = await sales.bot.send_message(
-            sales.config.chat_id, text, parse_mode="HTML"
-        )
-        if pin:
-            await sales.bot.pin_chat_message(
-                sales.config.chat_id, sent.message_id, disable_notification=True
+    where = callback.data.rsplit(":", 1)[1]
+
+    if where == "chat":
+        try:
+            await sales.bot.send_message(
+                sales.config.chat_id, text, parse_mode="HTML"
             )
-    except Exception as exc:
-        logger.warning("Пост в группу не ушёл: %s", exc)
-        await callback.answer("Не смог опубликовать, смотри логи", show_alert=True)
+        except Exception as exc:
+            logger.warning("Пост в группу не ушёл: %s", exc)
+            await callback.answer("Не смог опубликовать, смотри логи", show_alert=True)
+            return
+
+        await _reply(
+            callback.message.edit_text, sales,
+            f"{badge(sales, 'ok')} <b>Опубликовано в группе</b>",
+            admin_keyboard(sales),
+        )
+        await callback.answer("Готово")
         return
 
+    await callback.answer("Рассылаю")
+    delivered, failed = await broadcast(sales, text, pin=where == "botpin")
     await _reply(
         callback.message.edit_text, sales,
-        f"{badge(sales, 'ok')} <b>Опубликовано</b>"
-        + (f"\n{badge(sales, 'taken')} И закреплено" if pin else ""),
+        f"{badge(sales, 'ok')} <b>Пост ушёл всем в боте</b>\n\n"
+        f"{badge(sales, 'users')} Доставлено: <b>{delivered}</b>\n"
+        f"{badge(sales, 'warn')} Не дошло: {failed}",
         admin_keyboard(sales),
     )
-    await callback.answer("Готово")
 
 
 @router.callback_query(F.data == "a:cast")
@@ -1985,13 +1985,20 @@ async def admin_cast_send(callback: CallbackQuery, sales: SalesBot) -> None:
     )
 
 
-async def broadcast(sales: "SalesBot", text: str) -> tuple[int, int]:
+async def broadcast(sales: "SalesBot", text: str, pin: bool = False) -> tuple[int, int]:
     """Шлём всем, кто писал боту. Заблокировавшие — просто не в счёт."""
     sent = failed = 0
     for user_id in sales.store.all_user_ids():
         try:
-            await sales.bot.send_message(user_id, text, parse_mode="HTML")
+            message = await sales.bot.send_message(user_id, text, parse_mode="HTML")
             sent += 1
+            if pin:
+                try:
+                    await sales.bot.pin_chat_message(
+                        user_id, message.message_id, disable_notification=True
+                    )
+                except Exception as exc:  # без закрепа сообщение всё равно дошло
+                    logger.debug("Не закрепил у %s: %s", user_id, exc)
         except Exception as exc:
             failed += 1
             logger.debug("Рассылка не дошла %s: %s", user_id, exc)
@@ -2638,11 +2645,12 @@ async def _preview_post(message: Message, sales: SalesBot, raw: str) -> None:
     sales.pending_post[message.from_user.id] = text
     await _reply(
         message.answer, sales,
-        f"{badge(sales, 'note')} <b>Пост в группу</b>\n\n{text}",
+        f"{badge(sales, 'note')} <b>Пост</b>\n\n{text}",
         {"inline_keyboard": [
-            [_button(sales, "ok", "Опубликовать", callback_data="a:postgo:0")],
-            [_button(sales, "taken", "Опубликовать и закрепить",
-                     callback_data="a:postgo:1")],
+            [_button(sales, "users", "Всем в боте", callback_data="a:postgo:bot")],
+            [_button(sales, "taken", "Всем в боте и закрепить",
+                     callback_data="a:postgo:botpin")],
+            [_button(sales, "messages", "В группу", callback_data="a:postgo:chat")],
             [_button(sales, "back", "Отмена", callback_data="a:menu")],
         ]},
     )
