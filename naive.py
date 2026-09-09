@@ -116,3 +116,8 @@ def label(value: int) -> str:
     if value >= MID:
         return "похоже на новичка"
     return ""
+
+
+def hopeless(value: int) -> bool:
+    """Тот самый продавец: подарками не интересуется и цену не смотрел."""
+    return value >= HIGH

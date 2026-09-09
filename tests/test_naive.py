@@ -97,7 +97,7 @@ class ProfileDepthTest(unittest.TestCase):
             level=1, about="Эгоцентрист", has_channel=True,
             has_business=True, has_birthday=True, user_id=5_000_000_000,
         )
-        self.assertLess(naive.score(active, lot(520), floor_stars=600), 45)
+        self.assertLess(naive.score(active, lot(520), floor_stars=600), naive.HIGH)
 
     def test_missing_fields_are_not_punished(self) -> None:
         """Старая база профилей этих полей не знает — оценка не должна падать."""
@@ -108,7 +108,7 @@ class ProfileDepthTest(unittest.TestCase):
             is_premium=False, level=0, nft_gifts=1, on_sale=1,
             user_id=NEW_ACCOUNT, has_photo=True,
         )
-        self.assertGreaterEqual(naive.score(old, lot(700), floor_stars=1000), 45)
+        self.assertGreaterEqual(naive.score(old, lot(700), floor_stars=1000), naive.HIGH)
 
 
 class ThresholdTest(unittest.TestCase):
@@ -123,7 +123,7 @@ class ThresholdTest(unittest.TestCase):
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
         self.assertTrue(profiles)
         for topic in profiles:
-            self.assertEqual(topic.min_naive, 45, topic.name)
+            self.assertEqual(topic.min_naive, naive.HIGH, topic.name)
 
         # Порог читается из конфига, а не зашит в код
         loose = load_profiles(Path("/nonexistent.json"), _json.dumps([{"name": "Все"}]))
@@ -131,12 +131,13 @@ class ThresholdTest(unittest.TestCase):
 
     def test_green_seller_clears_the_bar(self) -> None:
         value = naive.score(owner(), lot(700), floor_stars=1000)
-        self.assertGreaterEqual(value, 45)
+        self.assertGreaterEqual(value, naive.HIGH)
+        self.assertTrue(naive.hopeless(value))
 
     def test_experienced_seller_does_not(self) -> None:
         pro = owner(is_premium=True, level=5, nft_gifts=30, on_sale=4,
                     user_id=OLD_ACCOUNT, about="коллекционирую подарки")
-        self.assertLess(naive.score(pro, lot(1000), floor_stars=1000), 45)
+        self.assertLess(naive.score(pro, lot(1000), floor_stars=1000), naive.HIGH)
 
 
 class QueueOrderTest(unittest.TestCase):
