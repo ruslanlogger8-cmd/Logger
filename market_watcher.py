@@ -467,15 +467,25 @@ class MarketWatcher:
                 floor_ton = self.ton_rate.to_ton(floor_stars)
                 self.storage.save_floor(listing.gift_id, floor_stars)
         value_ton = _value_in_ton(listing, self.ton_rate, floor_ton)
-        candidates = [
-            p for p in candidates
-            if p.matches_floor(floor_ton)
-            and p.matches_discount(listing.price_stars, floor_stars)
-            and p.matches_value_ton(value_ton)
+        by_floor = [p for p in candidates if p.matches_floor(floor_ton)]
+        by_price = [
+            p for p in by_floor
+            if p.matches_discount(listing.price_stars, floor_stars)
             and p.matches_value_ratio(price_ton, value_ton)
         ]
+        candidates = [p for p in by_price if p.matches_value_ton(value_ton)]
         if not candidates:
             self.stats.floor += 1
+            # Видно, что именно срезало: дешёвая коллекция, дорогой ценник или
+            # цена подарка вне вилки темы. Иначе поиск причины — гадание
+            if not by_floor:
+                self.stats.drop("коллекция дешевле порога")
+            elif not by_price:
+                self.stats.drop("цена лота выше нужной")
+            else:
+                self.stats.drop(
+                    "цена подарка вне вилок" if value_ton else "оценки подарка нет"
+                )
             self.storage.save_listing(listing, False)
             return 0
 

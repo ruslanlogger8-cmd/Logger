@@ -238,9 +238,8 @@ class ProfileRoutingTest(unittest.TestCase):
             watcher._lots_by_owner.clear()
             # Фон не чёрный, иначе лот заберёт тема чёрного фона — она первая
             # Цена по флору, иначе лот срежет потолок «не дороже +30%»
-            # Цена ниже оценки: темам нужен продавец, продающий дёшево
             listing = _to_listing(
-                raw_gift(f"Gift-{index}", int(floors.stars * 0.8), 11 + index, "Ivory"),
+                raw_gift(f"Gift-{index}", floors.stars, 11 + index, "Ivory"),
                 gift_id=1,
             )
             asyncio.run(watcher._handle_profiles(listing))
@@ -596,11 +595,10 @@ class ProfileRoutingTest(unittest.TestCase):
         """Нужен продавец, который не знает цену: минимум 10% ниже оценки."""
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
         for topic in profiles:
-            self.assertEqual(topic.max_value_ratio, 0.98, topic.name)
-            self.assertTrue(topic.matches_value_ratio(8.0, 10.0), "−20% — берём")
-            self.assertTrue(topic.matches_value_ratio(9.8, 10.0), "−2% — тоже")
-            self.assertFalse(topic.matches_value_ratio(10.0, 10.0), "в цену — мимо")
-            self.assertFalse(topic.matches_value_ratio(14.0, 10.0), "+40% — мимо")
+            # Цену подарка по отношению к оценке больше не режем: оценка почти
+            # всегда равна флору, а лот по флору и стоит — не проходил никто
+            self.assertEqual(topic.max_value_ratio, 0, topic.name)
+            self.assertTrue(topic.matches_value_ratio(14.0, 10.0), topic.name)
             # Оценки нет — не отсеиваем: её половина коллекций не отдаёт
             self.assertTrue(topic.matches_value_ratio(9.5, None), topic.name)
             # По флору коллекции цену больше не режем — судим по оценке

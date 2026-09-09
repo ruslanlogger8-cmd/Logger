@@ -21,8 +21,7 @@
       1,
       10
     ],
-    "new_seller": true,
-    "max_value_ratio": 0.98
+    "new_seller": true
   },
   {
     "name": "1 – 5 TON",
@@ -48,8 +47,7 @@
     ],
     "vip_free": true,
     "russian_only": true,
-    "new_seller": true,
-    "max_value_ratio": 0.98
+    "new_seller": true
   },
   {
     "name": "5 – 10 TON",
@@ -75,8 +73,7 @@
     ],
     "vip_free": true,
     "russian_only": true,
-    "new_seller": true,
-    "max_value_ratio": 0.98
+    "new_seller": true
   },
   {
     "name": "10 – 20 TON",
@@ -101,7 +98,6 @@
       20
     ],
     "russian_only": true,
-    "new_seller": true,
-    "max_value_ratio": 0.98
+    "new_seller": true
   }
 ]

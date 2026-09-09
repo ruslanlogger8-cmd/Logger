@@ -179,7 +179,6 @@ class RepoConfigTest(unittest.TestCase):
             self.assertTrue(topic.new_seller, topic.name)
             self.assertEqual(topic.owner_gifts_range, (1, 10), topic.name)
             self.assertEqual(topic.owner_level_range, (0, 3), topic.name)
-            self.assertEqual(topic.max_value_ratio, 0.98, topic.name)
 
 
 if __name__ == "__main__":
