@@ -136,3 +136,36 @@ class ScanDelayTest(unittest.TestCase):
         for _ in range(10 * market_watcher.CALM_ROUND):
             watcher._tune_delay(0.1)
         self.assertEqual(watcher._scan_delay, 0.5)
+
+
+class ScanOrderTest(unittest.TestCase):
+    """Быстрые круги идут по живым коллекциям, полный — каждый восьмой."""
+
+    def _watcher(self, active: set[int], hot: set[int] | None = None):
+        watcher = object.__new__(MarketWatcher)
+        watcher._gift_ids = list(range(1, 101))
+        watcher._round_no = 0
+        watcher._cold_slice = 0
+        watcher.storage = SimpleNamespace(
+            active_collections=lambda hours=6: set(active),
+            hot_collections=lambda hours=24: set(hot or ()),
+        )
+        return watcher
+
+    def test_fast_round_takes_only_live_ones(self) -> None:
+        watcher = self._watcher(active={3, 7, 11, 42, 90, 91})
+        self.assertEqual(watcher._scan_order(), [3, 7, 11, 42, 90, 91])
+
+    def test_every_eighth_round_is_full(self) -> None:
+        watcher = self._watcher(active={3, 7, 11, 42, 90, 91})
+        sizes = [len(watcher._scan_order()) for _ in range(market_watcher.FULL_EVERY)]
+        self.assertEqual(sizes[0], 6, "первый круг быстрый")
+        self.assertGreater(sizes[-1], 6, "восьмой — полный")
+
+    def test_without_live_collections_everything_is_scanned(self) -> None:
+        watcher = self._watcher(active=set())
+        self.assertEqual(len(watcher._scan_order()), 100)
+
+    def test_too_few_live_ones_means_a_full_round(self) -> None:
+        watcher = self._watcher(active={3, 7})
+        self.assertGreater(len(watcher._scan_order()), 2)

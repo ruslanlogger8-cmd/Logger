@@ -24,6 +24,8 @@ logger = logging.getLogger(__name__)
 PAGE_SIZE = 50
 PROGRESS_EVERY = 50  # через сколько коллекций отчитываться о ходе круга
 COLD_SLICES = 5      # за сколько кругов полностью обходятся «холодные»
+FULL_EVERY = 8       # каждый восьмой круг — полный, остальные по живым
+MIN_FAST = 5         # живых коллекций меньше — быстрый круг смысла не имеет
 RETRY_DELAY = 30     # пауза после сорванного круга, растёт с каждым подряд
 MAX_RETRY_DELAY = 300
 # Telegram отвечает флудвейтом, когда витрину просят слишком часто. Telethon
@@ -194,6 +196,7 @@ class MarketWatcher:
 
         self.scorer = Scorer()
         self._failed_rounds = 0  # сорванные круги подряд: пауза растёт от них
+        self._round_no = 0       # номер круга: каждый восьмой — полный обход
         # Пауза между коллекциями: стартуем с настроенной и правим по флудвейтам
         self._scan_delay = max(0.1, float(config.market_request_delay))
         self._calm = 0           # запросов подряд без флуда
@@ -308,12 +311,20 @@ class MarketWatcher:
     def _scan_order(self) -> list[int]:
         """Что обходим в этом круге.
 
-        Лоты под фильтры приходят из десятка коллекций, а всего их полторы
-        сотни — полный обход занимает минуты, и к концу круга продавцу уже
-        написали. Поэтому каждый круг берём все «горячие» плюс очередную часть
-        остальных: горячие проверяются каждые секунды, холодные не выпадают.
+        Полный обход полутора сотен коллекций идёт минуты, и к его концу
+        продавцу уже написали другие. Но новые лоты появляются далеко не везде:
+        живых коллекций обычно десяток-полтора. Поэтому круги чередуются —
+        быстрый по живым (секунды) и раз в FULL_EVERY кругов полный, чтобы
+        не пропустить оживший маркет.
         """
-        hot = self.storage.hot_collections()
+        self._round_no += 1
+        hot = self.storage.hot_collections() | self.storage.active_collections()
+        full = self._round_no % FULL_EVERY == 0 or len(hot) < MIN_FAST
+
+        if not full and hot:
+            # Быстрый круг: только там, где лоты реально появляются
+            return [gift_id for gift_id in self._gift_ids if gift_id in hot]
+
         if not hot:
             return list(self._gift_ids)
 
@@ -324,7 +335,7 @@ class MarketWatcher:
             self._cold_slice += 1
             cold = cold[start:start + size]
 
-        # Горячие первыми: свежий лот важнее полноты обхода
+        # Живые первыми: свежий лот важнее полноты обхода
         return [gift_id for gift_id in self._gift_ids if gift_id in hot] + cold
 
     async def _load_gift_ids(self) -> list[int]:
@@ -433,6 +444,9 @@ class MarketWatcher:
         self.stats.seen += 1
         if not getattr(raw, "resell_amount", None):
             self.stats.unknown_currency += 1  # старый слой: валюту не отличить
+        if not self.storage.listing_seen(listing.slug):
+            # Коллекция шевелится — в быстрых кругах смотрим прежде всего её
+            self.storage.mark_collection_active(gift_id)
         if self.storage.listing_seen(listing.slug):
             self.stats.known += 1
             self._check_stale(listing)

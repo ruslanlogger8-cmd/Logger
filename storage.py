@@ -79,6 +79,13 @@ CREATE TABLE IF NOT EXISTS lot_signals (
     created_at  TEXT NOT NULL
 );
 
+-- Где на маркете вообще появляются новые лоты. Не «подошли фильтрам», а
+-- просто движение: по этим коллекциям и гоняем быстрые круги
+CREATE TABLE IF NOT EXISTS collection_activity (
+    gift_id     INTEGER PRIMARY KEY,
+    last_new_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS collection_hits (
     gift_id     INTEGER PRIMARY KEY,
     hits        INTEGER NOT NULL DEFAULT 0,
@@ -364,6 +371,25 @@ class Storage:
             (gift_id, _now()),
         )
         self.conn.commit()
+
+    def mark_collection_active(self, gift_id: int) -> None:
+        """В коллекции появился новый лот — значит она живая."""
+        self.conn.execute(
+            "INSERT INTO collection_activity(gift_id, last_new_at) VALUES (?, ?)"
+            " ON CONFLICT(gift_id) DO UPDATE SET last_new_at = excluded.last_new_at",
+            (gift_id, _now()),
+        )
+        self.conn.commit()
+
+    def active_collections(self, hours: int = 6) -> set[int]:
+        """Коллекции, где за последние часы был хоть один новый лот."""
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(hours=hours)
+        ).isoformat(timespec="seconds")
+        rows = self.conn.execute(
+            "SELECT gift_id FROM collection_activity WHERE last_new_at > ?", (cutoff,)
+        ).fetchall()
+        return {row["gift_id"] for row in rows}
 
     def hot_collections(self, hours: int = 24) -> set[int]:
         """Коллекции, из которых за последние сутки приходили подходящие лоты."""
