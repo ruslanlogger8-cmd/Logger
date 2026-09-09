@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sales.ads import PLANS, is_ad_plan, plan_by_id  # noqa: E402
 from sales.bot import (  # noqa: E402
+    SalesBot,
     ads_keyboard,
     broadcast,
     main_screen,
@@ -58,6 +59,10 @@ def make_sales(store: SalesStore, admin: int = 1) -> FakeSales:
         _emoji=None,
     )
     sales.is_admin = lambda user_id: user_id in sales.config.admin_ids
+    sales.admin_view = {}
+    sales.view_mode = SalesBot.view_mode.__get__(sales)
+    sales.acts_as_admin = SalesBot.acts_as_admin.__get__(sales)
+    sales.has_access = SalesBot.has_access.__get__(sales)
     return sales
 
 
@@ -172,6 +177,53 @@ class BroadcastTest(unittest.TestCase):
         sent, failed = asyncio.run(broadcast(sales, "Привет"))
 
         self.assertEqual((sent, failed), (2, 1))
+
+
+class AdminViewTest(unittest.TestCase):
+    """Хозяин смотрит на бота своими глазами, подписчика или гостя."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = SalesStore(Path(self.tmp.name) / "sales.db")
+        self.addCleanup(self.store.close)
+        self.sales = make_sales(self.store, admin=1)
+
+    def test_admin_mode_is_the_default(self) -> None:
+        self.assertEqual(self.sales.view_mode(1), "admin")
+        self.assertTrue(self.sales.acts_as_admin(1))
+        self.assertTrue(self.sales.has_access(1))
+
+        text, markup = main_screen(self.sales, 1)
+        self.assertIn("администратор", text)
+        self.assertIn("view", actions(markup), "кнопка смены режима на месте")
+
+    def test_subscriber_view_hides_the_price_list(self) -> None:
+        self.sales.admin_view[1] = "user"
+        text, markup = main_screen(self.sales, 1)
+
+        self.assertIn("подписчик", text)
+        self.assertTrue(self.sales.has_access(1), "доступ остаётся")
+        self.assertFalse(self.sales.acts_as_admin(1), "льгот админа тут нет")
+        self.assertEqual([a for a in actions(markup) if a.startswith("buy:")], [])
+        self.assertIn("view:admin", actions(markup), "вернуться в админы можно")
+
+    def test_guest_view_is_a_real_stranger(self) -> None:
+        self.sales.admin_view[1] = "guest"
+        text, markup = main_screen(self.sales, 1)
+
+        self.assertIn("гость", text)
+        self.assertFalse(self.sales.has_access(1), "гостю доступ закрыт")
+        self.assertTrue([a for a in actions(markup) if a.startswith("buy:")])
+
+    def test_guest_with_a_real_subscription_keeps_it(self) -> None:
+        self.store.grant(1, "month", 30)
+        self.sales.admin_view[1] = "guest"
+        self.assertTrue(self.sales.has_access(1), "подписка настоящая")
+
+    def test_ordinary_user_has_no_modes(self) -> None:
+        self.assertEqual(self.sales.view_mode(7), "user")
+        self.assertFalse(self.sales.acts_as_admin(7))
 
 
 if __name__ == "__main__":

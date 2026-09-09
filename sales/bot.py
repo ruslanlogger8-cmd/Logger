@@ -49,6 +49,11 @@ class SalesBot:
         self.awaiting_ad: set[int] = set()    # кто прислал оплату и пишет рекламу
         # Админ набирает рассылку: id админа -> текст, ждущий подтверждения
         self.pending_cast: dict[int, str] = {}
+        # Админ набирает пост в группу: id админа -> текст
+        self.pending_post: dict[int, str] = {}
+        # Каким себя видит админ: admin | user (подписчик) | guest (без подписки).
+        # Нужно, чтобы хозяин бота посмотрел на меню глазами покупателя
+        self.admin_view: dict[int, str] = {}
         self.awaiting_admin: dict[int, str] = {}  # админ вводит данные для действия
         # Кому админ сейчас выдаёт доступ: id админа -> (user_id, ник)
         self.pending_grant: dict[int, tuple[int, str]] = {}
@@ -176,10 +181,26 @@ class SalesBot:
     def is_admin(self, user_id: int) -> bool:
         return user_id in self.config.admin_ids
 
+    def view_mode(self, user_id: int) -> str:
+        """Каким себя видит админ: admin, user или guest. Остальные — user."""
+        if not self.is_admin(user_id):
+            return "user"
+        return self.admin_view.get(user_id, "admin")
+
+    def acts_as_admin(self, user_id: int) -> bool:
+        """Права админа прямо сейчас. В режиме покупателя он их складывает."""
+        return self.view_mode(user_id) == "admin" and self.is_admin(user_id)
+
     def has_access(self, user_id: int) -> bool:
-        """Администратору подписка не нужна — доступ у него по определению."""
+        """Администратору подписка не нужна — доступ у него по определению.
+
+        Кроме случая, когда он сам переключился в режим гостя: тогда бот ведёт
+        себя с ним как с человеком без подписки, иначе проверить витрину нечем.
+        """
         if self.is_admin(user_id):
-            return True
+            mode = self.view_mode(user_id)
+            if mode != "guest":
+                return True
         subscription = self.store.get(user_id)
         return bool(subscription and subscription.active())
 
@@ -616,18 +637,66 @@ def menu_keyboard(sales: "SalesBot") -> dict:
     ]}
 
 
+VIEW_NAMES = {
+    "admin": "администратор",
+    "user": "подписчик",
+    "guest": "гость без подписки",
+}
+
+
+def view_keyboard(sales: "SalesBot", user_id: int) -> dict:
+    """Чем смотреть на бота — только хозяину."""
+    mode = sales.view_mode(user_id)
+    rows = [
+        [_button(
+            sales, "ok" if mode == key else "user",
+            f"{name.capitalize()}{' — сейчас' if mode == key else ''}",
+            callback_data=f"view:{key}",
+        )]
+        for key, name in VIEW_NAMES.items()
+    ]
+    rows.append([_button(sales, "back", "В меню", callback_data="menu")])
+    return {"inline_keyboard": rows}
+
+
 def main_screen(sales: "SalesBot", user_id: int) -> tuple[str, dict]:
     """Что показать на /start: кабинет оплатившему, витрину — остальным."""
     head = f"{badge(sales, 'gift')} <b>Логгер NFT-подарков</b>\n\n"
     subscription = sales.store.get(user_id)
 
     if sales.is_admin(user_id):
-        return (
-            head
-            + f"{badge(sales, 'admin')} Ты администратор — доступ без подписки\n"
-            + f"{badge(sales, 'info')} Панель управления: /admin",
-            menu_keyboard(sales),
+        mode = sales.view_mode(user_id) if hasattr(sales, "view_mode") else "admin"
+        if mode == "admin":
+            keyboard = menu_keyboard(sales)
+            keyboard["inline_keyboard"].append([
+                _button(sales, "admin", "Панель управления", callback_data="a:menu"),
+                _button(sales, "user", "Сменить режим", callback_data="view"),
+            ])
+            return (
+                head
+                + f"{badge(sales, 'admin')} Ты администратор — доступ без подписки\n"
+                + f"{badge(sales, 'ok')} Лимиты, VIP и оплата тебя не касаются\n"
+                + f"{badge(sales, 'info')} Панель управления: /admin",
+                keyboard,
+            )
+
+        note = (
+            f"{badge(sales, 'user')} Смотришь глазами: "
+            f"<b>{VIEW_NAMES[mode]}</b>\n"
         )
+        if mode == "user":
+            keyboard = menu_keyboard(sales)
+        else:
+            keyboard = tariffs_keyboard(sales.tariffs, sales)
+        keyboard["inline_keyboard"].append(
+            [_button(sales, "admin", "Вернуться в админы", callback_data="view:admin")]
+        )
+        tail = (
+            f"{badge(sales, 'link')} Забирай ссылку на вход и лови лоты первым."
+            if mode == "user"
+            else f"{badge(sales, 'price')} Выбери тариф:"
+        )
+        return head + note + "\n" + tail, keyboard
 
     if subscription and subscription.active():
         vip = sales.store.get_vip(user_id)
@@ -731,6 +800,43 @@ async def show_menu(callback: CallbackQuery, sales: SalesBot) -> None:
     text, markup = main_screen(sales, callback.from_user.id)
     await _reply(callback.message.edit_text, sales, text, markup)
     await callback.answer()
+
+
+@router.callback_query(F.data == "view")
+async def choose_view(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Хозяин выбирает, каким себя видеть: админом, подписчиком или гостем."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'user')} <b>Каким войти</b>\n\n"
+        f"{badge(sales, 'admin')} <b>Администратор</b> — всё без ограничений\n"
+        f"{badge(sales, 'ok')} <b>Подписчик</b> — как у оплатившего\n"
+        f"{badge(sales, 'price')} <b>Гость</b> — как у человека без подписки: "
+        "витрина, лимиты и VIP работают по-настоящему\n\n"
+        f"{badge(sales, 'info')} Панель управления остаётся доступной в любом режиме.",
+        view_keyboard(sales, callback.from_user.id),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("view:"))
+async def set_view(callback: CallbackQuery, sales: SalesBot) -> None:
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    mode = callback.data.split(":", 1)[1]
+    if mode not in VIEW_NAMES:
+        await callback.answer("Такого режима нет", show_alert=True)
+        return
+
+    sales.admin_view[callback.from_user.id] = mode
+    text, markup = main_screen(sales, callback.from_user.id)
+    await _reply(callback.message.edit_text, sales, text, markup)
+    await callback.answer(f"Режим: {VIEW_NAMES[mode]}")
 
 
 @router.callback_query(F.data == "shop")
@@ -1471,6 +1577,10 @@ def admin_keyboard(sales: "SalesBot") -> dict:
             _button(sales, "messages", "Рассылка", callback_data="a:cast"),
             _button(sales, "star", "Реклама", callback_data="a:ads"),
         ],
+        [
+            _button(sales, "note", "Пост в группу", callback_data="a:post"),
+            _button(sales, "user", "Сменить режим", callback_data="view"),
+        ],
         [_button(sales, "note", "Копия подписок", callback_data="a:backup")],
     ]}
 
@@ -1572,7 +1682,7 @@ def vip_blocks(sales: SalesBot, user_id: int, topic: str = "") -> bool:
 
     Админ занимает всегда: логгер его, и запирать хозяина снаружи бессмысленно.
     """
-    if sales.is_admin(user_id):
+    if getattr(sales, "acts_as_admin", sales.is_admin)(user_id):
         return False
     if topic and topic in getattr(sales, "vip_free_topics", set()):
         return False
@@ -1628,7 +1738,8 @@ def claim_wait(sales: SalesBot, user_id: int) -> int:
     ни к чему: лоты и так его, а лишние пять минут — упущенный продавец.
     CLAIM_LIMIT=0 снимает лимит вообще.
     """
-    if sales.config.claim_limit <= 0 or sales.is_admin(user_id):
+    admin_now = getattr(sales, "acts_as_admin", sales.is_admin)
+    if sales.config.claim_limit <= 0 or admin_now(user_id):
         return 0
     return sales.claims.wait_seconds(
         user_id, sales.config.claim_window, sales.config.claim_limit
@@ -1774,6 +1885,60 @@ async def admin_ad_decline(callback: CallbackQuery, sales: SalesBot) -> None:
         ]]},
     )
     await callback.answer("Отклонено")
+
+
+@router.callback_query(F.data == "a:post")
+async def admin_post(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Пост в группу от имени бота — реклама себе или объявление."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    sales.awaiting_admin[callback.from_user.id] = "post"
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'note')} <b>Пост в группу</b>\n\n"
+        f"{badge(sales, 'info')} Пришли текст одним сообщением — покажу и спрошу, "
+        "публиковать ли и закреплять.",
+        {"inline_keyboard": [[
+            _button(sales, "back", "Отмена", callback_data="a:menu")
+        ]]},
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("a:postgo:"))
+async def admin_post_send(callback: CallbackQuery, sales: SalesBot) -> None:
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    text = sales.pending_post.pop(callback.from_user.id, "")
+    if not text:
+        await callback.answer("Текст потерялся, набери заново", show_alert=True)
+        return
+
+    pin = callback.data.rsplit(":", 1)[1] == "1"
+    try:
+        sent = await sales.bot.send_message(
+            sales.config.chat_id, text, parse_mode="HTML"
+        )
+        if pin:
+            await sales.bot.pin_chat_message(
+                sales.config.chat_id, sent.message_id, disable_notification=True
+            )
+    except Exception as exc:
+        logger.warning("Пост в группу не ушёл: %s", exc)
+        await callback.answer("Не смог опубликовать, смотри логи", show_alert=True)
+        return
+
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'ok')} <b>Опубликовано</b>"
+        + (f"\n{badge(sales, 'taken')} И закреплено" if pin else ""),
+        admin_keyboard(sales),
+    )
+    await callback.answer("Готово")
 
 
 @router.callback_query(F.data == "a:cast")
@@ -2401,6 +2566,10 @@ async def text_input(message: Message, sales: SalesBot) -> None:
         await _preview_cast(message, sales, message.html_text or raw)
         return
 
+    if sales.is_admin(user_id) and sales.awaiting_admin.get(user_id) == "post":
+        await _preview_post(message, sales, message.html_text or raw)
+        return
+
     action = sales.awaiting_admin.get(user_id)
     if action and sales.is_admin(user_id):
         await _handle_admin_input(message, sales, action, raw)
@@ -2456,6 +2625,27 @@ async def _save_ad_text(message: Message, sales: SalesBot, raw: str) -> None:
             )
         except Exception as exc:
             logger.warning("Рекламу %s админу %s не отнёс: %s", ad.id, admin, exc)
+
+
+async def _preview_post(message: Message, sales: SalesBot, raw: str) -> None:
+    """Свой пост в группу: хозяину платить не за что, только подтвердить."""
+    text = (raw or "").strip()
+    if not text:
+        await message.answer(f"{badge(sales, 'warn')} Пустой текст", parse_mode="HTML")
+        return
+
+    sales.awaiting_admin.pop(message.from_user.id, None)
+    sales.pending_post[message.from_user.id] = text
+    await _reply(
+        message.answer, sales,
+        f"{badge(sales, 'note')} <b>Пост в группу</b>\n\n{text}",
+        {"inline_keyboard": [
+            [_button(sales, "ok", "Опубликовать", callback_data="a:postgo:0")],
+            [_button(sales, "taken", "Опубликовать и закрепить",
+                     callback_data="a:postgo:1")],
+            [_button(sales, "back", "Отмена", callback_data="a:menu")],
+        ]},
+    )
 
 
 async def _preview_cast(message: Message, sales: SalesBot, raw: str) -> None:
