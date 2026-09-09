@@ -138,6 +138,31 @@ class SeenBeforeTest(unittest.TestCase):
         self.assertEqual(self._sell(watcher, "B-2"), ["Все"])
 
 
+class UnderpricedTest(unittest.TestCase):
+    """Продавец, который не знает цену: просит меньше, чем подарок стоит."""
+
+    def _topic(self):
+        return Profile(name="Тест", max_value_ratio=0.9)
+
+    def test_discount_passes(self) -> None:
+        topic = self._topic()
+        self.assertTrue(topic.matches_value_ratio(7.0, 10.0), "−30%")
+        self.assertTrue(topic.matches_value_ratio(9.0, 10.0), "−10% ровно")
+
+    def test_market_price_is_not_interesting(self) -> None:
+        topic = self._topic()
+        self.assertFalse(topic.matches_value_ratio(10.0, 10.0), "в цену — мимо")
+        self.assertFalse(topic.matches_value_ratio(9.9, 10.0), "−1% — мимо")
+
+    def test_unknown_estimate_is_not_a_reason_to_drop(self) -> None:
+        topic = self._topic()
+        self.assertTrue(topic.matches_value_ratio(9.9, None))
+        self.assertTrue(topic.matches_value_ratio(None, 10.0))
+
+    def test_topic_without_the_flag_takes_everything(self) -> None:
+        self.assertTrue(Profile(name="Все").matches_value_ratio(50.0, 10.0))
+
+
 class RepoConfigTest(unittest.TestCase):
     def test_every_topic_wants_a_russian_newbie(self) -> None:
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
@@ -149,6 +174,7 @@ class RepoConfigTest(unittest.TestCase):
             self.assertTrue(topic.new_seller, topic.name)
             self.assertEqual(topic.owner_gifts_range, (1, 3), topic.name)
             self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
+            self.assertEqual(topic.max_value_ratio, 0.9, topic.name)
 
 
 if __name__ == "__main__":

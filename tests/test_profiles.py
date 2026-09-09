@@ -238,8 +238,9 @@ class ProfileRoutingTest(unittest.TestCase):
             watcher._lots_by_owner.clear()
             # Фон не чёрный, иначе лот заберёт тема чёрного фона — она первая
             # Цена по флору, иначе лот срежет потолок «не дороже +30%»
+            # Цена ниже оценки: темам нужен продавец, продающий дёшево
             listing = _to_listing(
-                raw_gift(f"Gift-{index}", floors.stars, 11 + index, "Ivory"),
+                raw_gift(f"Gift-{index}", int(floors.stars * 0.8), 11 + index, "Ivory"),
                 gift_id=1,
             )
             asyncio.run(watcher._handle_profiles(listing))
@@ -251,7 +252,9 @@ class ProfileRoutingTest(unittest.TestCase):
         floors.stars = 140 * 40
         watcher._lots_by_owner.clear()
         asyncio.run(watcher._handle_profiles(
-            _to_listing(raw_gift("Gift-99", floors.stars, 14, "Ivory"), gift_id=1)
+            _to_listing(
+                raw_gift("Gift-99", int(floors.stars * 0.8), 14, "Ivory"), gift_id=1
+            )
         ))
         self.assertEqual(
             [n for n, _ in self.notifier.sent if n in price_topics], []
@@ -270,9 +273,10 @@ class ProfileRoutingTest(unittest.TestCase):
         watcher = self._watcher(profiles, floors=FakeFloors())
         watcher.ton_rate.observe(1400, 10.0)
 
-        # Лот идёт по флору, но сам подарок Telegram оценил в 3 TON
+        # Коллекция дорогая, но сам подарок Telegram оценил в 3 TON, а просят
+        # за него 2 TON — тема выбирается по оценке, а не по флору
         listing = replace(
-            _to_listing(raw_gift("Gift-77", 9000, 3, "Ivory"), gift_id=1),
+            _to_listing(raw_gift("Gift-77", 280, 3, "Ivory"), gift_id=1),
             value_ton=3.0,
         )
         asyncio.run(watcher._handle_profiles(listing))
@@ -588,13 +592,19 @@ class ProfileRoutingTest(unittest.TestCase):
                 seller,
             )
 
-    def test_price_never_cuts_a_lot(self) -> None:
-        """Задача — чтобы продали вообще: цена лота отбор не проходит."""
+    def test_only_underpriced_lots(self) -> None:
+        """Нужен продавец, который не знает цену: минимум 10% ниже оценки."""
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
         for topic in profiles:
+            self.assertEqual(topic.max_value_ratio, 0.9, topic.name)
+            self.assertTrue(topic.matches_value_ratio(8.0, 10.0), "−20% — берём")
+            self.assertTrue(topic.matches_value_ratio(9.0, 10.0), "−10% — тоже")
+            self.assertFalse(topic.matches_value_ratio(9.5, 10.0), "−5% мало")
+            self.assertFalse(topic.matches_value_ratio(14.0, 10.0), "+40% — мимо")
+            # Оценки нет — не отсеиваем: её половина коллекций не отдаёт
+            self.assertTrue(topic.matches_value_ratio(9.5, None), topic.name)
+            # По флору коллекции цену больше не режем — судим по оценке
             self.assertEqual(topic.max_floor_ratio, 0, topic.name)
-            self.assertTrue(topic.matches_discount(1400, 1000), "+40% — тоже берём")
-            self.assertTrue(topic.matches_discount(100000, 630), "и даже такой")
             self.assertTrue(topic.matches_price(50), "дешёвый лот — тоже")
 
 

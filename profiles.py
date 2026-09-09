@@ -52,6 +52,9 @@ class Profile:
     max_seen_days: int = 0        # заходил не позже N дней назад; 0 — не важно
     online_now: bool = False      # продавец прямо сейчас в сети
     max_floor_ratio: float = 0.0  # цена лота не выше флора × это; 0 — не важно
+    # Цена лота не выше настоящей цены подарка × это: 0.9 — скидка от 10%.
+    # Так ловится продавец, который сам не знает, сколько его подарок стоит
+    max_value_ratio: float = 0.0
     max_offer_stars: int = 0      # минимальный оффер продавца не выше N; 0 — не важно
 
     def matches_num(self, num: int) -> bool:
@@ -124,6 +127,18 @@ class Profile:
         if self.max_floor_ratio <= 0 or not floor_stars:
             return True
         return price_stars <= floor_stars * self.max_floor_ratio
+
+    def matches_value_ratio(
+        self, price_ton: float | None, value_ton: float | None
+    ) -> bool:
+        """Продаёт ли он заметно дешевле, чем подарок стоит на самом деле.
+
+        Оценки нет — не отсеиваем: половина коллекций её не отдаёт, и жёсткость
+        тут обрубила бы поток, как когда-то фильтры по продавцу.
+        """
+        if self.max_value_ratio <= 0 or not value_ton or not price_ton:
+            return True
+        return price_ton <= value_ton * self.max_value_ratio
 
     def matches_text(self, keywords: list[str], value: str) -> bool:
         if not keywords:
@@ -288,6 +303,7 @@ def profile_from_dict(data: dict, index: int) -> Profile:
         max_rarity_permille=int(data.get("max_rarity_permille", 0)),
         has_username=bool(data.get("has_username", False)),
         has_photo=bool(data.get("has_photo", False)),
+        max_value_ratio=float(data.get("max_value_ratio", 0) or 0),
         new_seller=bool(data.get("new_seller", False)),
         new_account=bool(data.get("new_account", False)),
         free_messages=bool(data.get("free_messages", False)),

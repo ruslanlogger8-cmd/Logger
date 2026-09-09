@@ -429,6 +429,7 @@ class MarketWatcher:
             if p.matches_floor(floor_ton)
             and p.matches_discount(listing.price_stars, floor_stars)
             and p.matches_value_ton(value_ton)
+            and p.matches_value_ratio(price_ton, value_ton)
         ]
         if not candidates:
             self.stats.floor += 1
