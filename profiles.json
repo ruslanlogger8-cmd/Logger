@@ -1,5 +1,17 @@
 [
   {
+    "name": "Девочки",
+    "chat_id": "-1004403025562",
+    "thread_id": 138,
+    "emoji": "🌸",
+    "emoji_id": "",
+    "only_stars": true,
+    "free_messages": true,
+    "female_only": true,
+    "no_traders": true,
+    "vip_free": true
+  },
+  {
     "name": "1 – 5 TON",
     "chat_id": "-1004403025562",
     "thread_id": 3,
@@ -20,7 +32,8 @@
     "value_ton": [
       1,
       5
-    ]
+    ],
+    "vip_free": true
   },
   {
     "name": "5 – 10 TON",
@@ -43,7 +56,8 @@
     "value_ton": [
       5,
       10
-    ]
+    ],
+    "vip_free": true
   },
   {
     "name": "10 – 20 TON",

@@ -207,7 +207,7 @@ class ProfileRoutingTest(unittest.TestCase):
         """Реальный конфиг: подарок попадает ровно в одну ценовую тему."""
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
         price_topics = {p.name for p in profiles if p.wants_value_ton()}
-        self.assertEqual(len(price_topics), 6)
+        self.assertEqual(len(price_topics), 3)
 
         class FakeFloors:
             """Флор задаём лоту: по нему и считается настоящая цена подарка."""
@@ -223,11 +223,9 @@ class ProfileRoutingTest(unittest.TestCase):
         watcher.ton_rate.observe(1400, 10.0)  # курс 140 звёзд за TON
 
         for index, (ton, expected) in enumerate((
-            (3.0, "0 – 5 TON"),
+            (3.0, "1 – 5 TON"),
             (7.0, "5 – 10 TON"),
-            (12.0, "10 – 15 TON"),
-            (17.0, "15 – 20 TON"),
-            (25.0, "20 – 50 TON"),
+            (12.0, "10 – 20 TON"),
         )):
             self.notifier.sent.clear()
             floors.stars = int(ton * 140)
@@ -242,7 +240,7 @@ class ProfileRoutingTest(unittest.TestCase):
             hits = [n for n, _ in self.notifier.sent if n in price_topics]
             self.assertEqual(hits, [expected], f"{ton} TON")
 
-        # Самая дорогая тема без потолка: дорогой подарок не теряется
+        # Верхняя граница жёсткая: дороже 20 TON ценовых тем нет
         self.notifier.sent.clear()
         floors.stars = 140 * 40
         watcher._lots_by_owner.clear()
@@ -250,7 +248,7 @@ class ProfileRoutingTest(unittest.TestCase):
             _to_listing(raw_gift("Gift-99", floors.stars, 3, "Ivory"), gift_id=1)
         ))
         self.assertEqual(
-            [n for n, _ in self.notifier.sent if n in price_topics], ["20 – 50 TON"]
+            [n for n, _ in self.notifier.sent if n in price_topics], []
         )
 
     def test_topic_follows_the_estimate_not_the_market(self) -> None:
@@ -272,18 +270,16 @@ class ProfileRoutingTest(unittest.TestCase):
             value_ton=3.0,
         )
         asyncio.run(watcher._handle_profiles(listing))
-        self.assertIn("0 – 5 TON", [name for name, _ in self.notifier.sent])
+        self.assertIn("1 – 5 TON", [name for name, _ in self.notifier.sent])
 
     def test_topics_point_at_the_right_threads(self) -> None:
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
         threads = {p.name: (p.chat_id, p.thread_id) for p in profiles}
-        self.assertEqual(threads["Долго висят"], ("-1004461644286", 2))
-        self.assertEqual(threads["50+ TON"], ("-1004461644286", 11750))
-        self.assertEqual(threads["0 – 5 TON"], ("-1004461644286", 3))
-        self.assertEqual(threads["5 – 10 TON"], ("-1004461644286", 4))
-        self.assertEqual(threads["10 – 15 TON"], ("-1004461644286", 5))
-        self.assertEqual(threads["15 – 20 TON"], ("-1004461644286", 2956))
-        self.assertEqual(threads["20 – 50 TON"], ("-1004461644286", 2957))
+        group = "-1004403025562"
+        self.assertEqual(threads["Девочки"], (group, 138))
+        self.assertEqual(threads["1 – 5 TON"], (group, 3))
+        self.assertEqual(threads["5 – 10 TON"], (group, 4))
+        self.assertEqual(threads["10 – 20 TON"], (group, 5))
 
     def test_stale_topic_is_only_an_address(self) -> None:
         """Тема долгожителей не участвует в обычной раздаче.
@@ -291,7 +287,9 @@ class ProfileRoutingTest(unittest.TestCase):
         Иначе она, стоя последней и без фильтров, забирала бы каждый лот,
         который не подошёл ценовым темам.
         """
-        profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
+        profiles = load_profiles(Path("/nonexistent.json"), json.dumps([
+            {"name": "Долго висят", "stale": True, "thread_id": 2},
+        ]))
         stale = next(p for p in profiles if p.stale)
         self.assertEqual((stale.name, stale.thread_id), ("Долго висят", 2))
 
@@ -299,11 +297,6 @@ class ProfileRoutingTest(unittest.TestCase):
         listing = _to_listing(raw_gift("Gift-2500", 900, 2, "Onyx Black"), gift_id=1)
         asyncio.run(watcher._handle_profiles(listing))
         self.assertEqual(self.notifier.sent, [], "обычный лот туда не идёт")
-
-        self.notifier.sent.clear()
-        ivory = _to_listing(raw_gift("Gift-2501", 900, 1, "Ivory"), gift_id=1)
-        asyncio.run(watcher._handle_profiles(ivory))
-        self.assertNotIn("Чёрный фон", [name for name, _ in self.notifier.sent])
 
     def test_free_messages_filter(self) -> None:
         profiles = load_profiles(Path("/nonexistent.json"), json.dumps([
@@ -373,6 +366,8 @@ class ProfileRoutingTest(unittest.TestCase):
         picky = [p for p in profiles if not p.stale]
 
         for topic in picky:
+            if topic.female_only:
+                continue  # у «Девочек» свой отбор: имя продавца, а не уровень
             self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
             self.assertEqual(topic.owner_gifts_range, (1, 3), topic.name)
             self.assertTrue(topic.first_sale, topic.name)
@@ -389,14 +384,15 @@ class ProfileRoutingTest(unittest.TestCase):
 
 
     def test_girls_topic(self) -> None:
-        """Тема 714 осталась единственной с отбором — по ней она и существует."""
+        """Тема девушек: отбор по имени продавца, цена значения не имеет."""
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
         girls = next(p for p in profiles if p.name == "Девочки")
 
-        self.assertEqual((girls.chat_id, girls.thread_id), ("-1004461644286", 714))
+        self.assertEqual((girls.chat_id, girls.thread_id), ("-1004403025562", 138))
         self.assertFalse(girls.max_num, "по номеру не отбираем")
         self.assertEqual(girls.backdrop_keywords, [], "коллекции любые")
         self.assertTrue(girls.female_only, "тема только для продавцов-девушек")
+        self.assertFalse(girls.wants_value_ton(), "цена подарка тут не важна")
         self.assertTrue(all(p.only_stars for p in profiles))
 
     def test_girls_topic_takes_only_women(self) -> None:

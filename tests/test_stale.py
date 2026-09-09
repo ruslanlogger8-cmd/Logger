@@ -99,10 +99,15 @@ class StaleScanTest(unittest.TestCase):
         return listing
 
     def test_stale_goes_to_its_own_topic(self) -> None:
-        """Реальный конфиг: долгожители уходят в тему 2, а не туда, откуда пришли."""
+        """Долгожители уходят в свою тему, а не туда, откуда пришли."""
+        import json as _json
+
         from profiles import load_profiles as load_real
 
-        profiles = load_real(Path(__file__).resolve().parents[1] / "profiles.json")
+        profiles = load_real(Path("/nonexistent.json"), _json.dumps([
+            {"name": "1 – 5 TON", "thread_id": 3, "value_ton": [1, 5]},
+            {"name": "Долго висят", "stale": True, "thread_id": 2},
+        ]))
         watcher = MarketWatcher(
             None, make_config(self.db), self.storage, self.notifier,
             FakeOwnerChecker({1: (2, 1)}), None, profiles,

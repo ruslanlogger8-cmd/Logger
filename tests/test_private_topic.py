@@ -26,12 +26,12 @@ class FlagTest(unittest.TestCase):
         """Дешёвые темы и Девочки VIP не забирает — они общие всегда."""
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
         free = [p.name for p in profiles if p.vip_free]
-        self.assertEqual(free, ["Девочки", "0 – 5 TON", "5 – 10 TON"])
+        self.assertEqual(free, ["Девочки", "1 – 5 TON", "5 – 10 TON"])
 
-    def test_only_the_15_20_topic_is_private(self) -> None:
+    def test_no_topic_goes_to_the_private_chat(self) -> None:
+        """Личных тем в конфиге нет — всё уходит в группу."""
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
-        private = [p.name for p in profiles if p.private]
-        self.assertEqual(private, ["15 – 20 TON"])
+        self.assertEqual([p.name for p in profiles if p.private], [])
 
 
 class RoutingTest(unittest.TestCase):

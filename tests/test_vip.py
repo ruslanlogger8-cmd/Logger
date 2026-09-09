@@ -597,5 +597,5 @@ class VipFreeTopicTest(unittest.TestCase):
         SalesBot.attach_profiles(sales, profiles)
 
         self.assertEqual(
-            sales.vip_free_topics, {"Девочки", "0 – 5 TON", "5 – 10 TON"}
+            sales.vip_free_topics, {"Девочки", "1 – 5 TON", "5 – 10 TON"}
         )
