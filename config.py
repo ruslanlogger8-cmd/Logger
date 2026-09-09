@@ -195,8 +195,8 @@ def load_config() -> Config:
         stale_days=int(os.environ.get("STALE_DAYS", 0)),
         market_interval=float(os.environ.get("MARKET_INTERVAL", 10)),
         # Темп выдачи карточек: сколько штук и как часто
-        send_batch=int(os.environ.get("SEND_BATCH", 8)),
-        send_interval=float(os.environ.get("SEND_INTERVAL", 8)),
+        send_batch=int(os.environ.get("SEND_BATCH", 5)),
+        send_interval=float(os.environ.get("SEND_INTERVAL", 15)),
         market_request_delay=float(os.environ.get("MARKET_REQUEST_DELAY", 0.5)),
         upgrades_mode=upgrades_mode,
         owner_filter=owner_filter,

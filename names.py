@@ -106,7 +106,7 @@ FEMALE_WORDS = """
 girl girls girly baby babe queen princess kitty kitten bunny doll barbie
 mommy mama sister daughter wifey miss lady madam
 девочка девушка девчонка малышка принцесса королева кошечка киса зайка
-сестра дочь дочка жена мама мамочка люблю себя красотка милашка куколка
+сестра дочь дочка жена мама мамочка красотка милашка куколка
 """
 
 # Слова, которые начинаются как женское имя, но женскими не являются:
@@ -274,6 +274,14 @@ def is_russian(*values: str) -> bool:
 MALE_NAMES = _words(MALE_LATIN) | _words(MALE_CYRILLIC)
 _MALE_BY_LENGTH = _by_length(MALE_NAMES)
 
+# Слова, которые кончаются как женская фамилия, но фамилией не являются
+NOT_SURNAME = _words("""
+машина витрина картина корзина рутина причина величина середина ширина
+мужчина женщина вершина глубина дубина скотина паутина равнина целина
+перина пружина долина малина година льдина украина берлина рябина
+любина година година мандарина витамина каротина
+""")
+
 # Женские окончания фамилий: «Иванова», «Соколова», «Донская», «Ilyina».
 FEMALE_SURNAME_ENDS = (
     "ова", "ева", "ёва", "ина", "ына", "ская", "цкая", "ская", "шная",
@@ -299,13 +307,17 @@ def is_male(*values: str) -> bool:
 
 def female_surname(token: str) -> bool:
     """Женская фамилия по окончанию. Мужские формы («Иванов») сюда не попадают."""
-    if len(token) < MIN_SURNAME or token in MALE_NAMES:
+    if len(token) < MIN_SURNAME or token in MALE_NAMES or token in NOT_SURNAME:
         return False
     return token.endswith(FEMALE_SURNAME_ENDS)
 
 
-def is_female(*values: str) -> bool:
+def is_female(*values: str, surnames: bool = False) -> bool:
     """Женский ли продавец: имя, уменьшительное, женское слово или фамилия.
+
+    `surnames` включает разбор фамилий по окончанию. В «о себе» его включать
+    нельзя: там «-ина» и «-ова» кончается половина обычных слов, и «я мужчина»
+    читалось бы как женское имя.
 
     Мужское имя рядом всё отменяет — лучше пропустить девушку, чем прислать в
     тему мужчину: одна ошибка видна сразу, а недобор незаметен.
@@ -315,7 +327,9 @@ def is_female(*values: str) -> bool:
         for token in tokens(value):
             if token in EXCEPTIONS:
                 continue
-            if token in NAMES or _starts_with_name(token) or female_surname(token):
+            if token in NAMES or _starts_with_name(token):
+                found = True
+            elif surnames and female_surname(token):
                 found = True
     if not found:
         return False

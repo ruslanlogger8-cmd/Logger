@@ -174,7 +174,7 @@ class OwnerChecker:
             on_sale=on_sale,
             seen_days=_seen_days(entity),
             online=_online(entity),
-            has_photo=getattr(entity, "photo", None) is not None,
+            has_photo=_has_photo(entity),
         )
         if len(self._cache) >= CACHE_MAX:
             self._cache.clear()  # проще обнулить, чем вести LRU ради процесса-одиночки
@@ -272,6 +272,15 @@ def _online(entity) -> bool:
     if was is None:
         return False
     return (datetime.now(timezone.utc) - was).total_seconds() <= ONLINE_GRACE
+
+
+def _has_photo(entity) -> bool:
+    """Стоит ли аватарка. У профиля без неё Telegram отдаёт пустой объект,
+    а не None — и проверка «не None» пропускала всех подряд."""
+    photo = getattr(entity, "photo", None)
+    if photo is None:
+        return False
+    return "Empty" not in type(photo).__name__
 
 
 def _seen_days(entity) -> int | None:

@@ -22,12 +22,22 @@ class FemaleTest(unittest.TestCase):
             self.assertTrue(is_female(value), value)
 
     def test_female_surnames(self) -> None:
+        """Фамилию разбираем только там, где её ищут — в нике и имени."""
         for value in ("Иванова Мария", "Соколова", "ivanova", "Донская", "Ильина"):
-            self.assertTrue(is_female(value), value)
+            self.assertTrue(is_female(value, surnames=True), value)
 
     def test_male_surname_is_not_female(self) -> None:
         for value in ("Иванов", "Соколов", "Донской"):
-            self.assertFalse(is_female(value), value)
+            self.assertFalse(is_female(value, surnames=True), value)
+
+    def test_ordinary_words_are_not_surnames(self) -> None:
+        """«Я мужчина» и «витрина» кончаются как фамилия, но ею не являются."""
+        for value in ("я мужчина", "витрина", "машина", "Украина", "картина"):
+            self.assertFalse(is_female(value, surnames=True), value)
+
+    def test_about_never_gives_a_surname(self) -> None:
+        """В «о себе» фамилии не ищем вовсе — там слишком много похожих слов."""
+        self.assertFalse(is_female("моя витрина подарков"), "витрина")
 
     def test_men_never_pass(self) -> None:
         for value in (
@@ -48,6 +58,7 @@ class FemaleTest(unittest.TestCase):
 
     def test_surname_needs_length(self) -> None:
         self.assertFalse(female_surname("дина"), "короткое имя — не фамилия")
+        self.assertFalse(female_surname("мужчина"), "обычное слово — не фамилия")
         self.assertTrue(female_surname("иванова"))
 
 

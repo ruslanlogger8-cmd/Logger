@@ -239,7 +239,6 @@ class MarketWatcher:
         order = self._scan_order()
         self._floods = 0
         for index, gift_id in enumerate(order, 1):
-            started = monotonic()
             try:
                 await self._scan(gift_id)
             except asyncio.CancelledError:
@@ -248,7 +247,6 @@ class MarketWatcher:
                 logger.warning("Маркет %s: %s", gift_id, exc)
             except Exception as exc:  # обрыв связи на одной коллекции — не конец круга
                 logger.warning("Маркет %s сорвался: %s", gift_id, exc)
-            self._tune_delay(monotonic() - started)
             # Круг идёт минутами — показываем, что обход не завис
             if index % PROGRESS_EVERY == 0:
                 logger.info("Обход %s/%s: %s", index, len(order), self.stats.line())
@@ -378,8 +376,12 @@ class MarketWatcher:
             # иначе половина страницы уходит в мусор на нашей стороне
             fields["stars_only"] = True
 
+        started = monotonic()
         try:
             result = await self.client(request(**fields))
+            # Меряем только сам запрос к витрине: разбор лотов и профили
+            # продавцов идут секундами и к флудвейту отношения не имеют
+            self._tune_delay(monotonic() - started)
         except TypeError:
             # Telethon старее нужного слоя — работаем как раньше, фильтруя сами
             if self._stars_only is None:
@@ -388,7 +390,9 @@ class MarketWatcher:
                 )
             self._stars_only = False
             fields.pop("stars_only", None)
+            started = monotonic()
             result = await self.client(request(**fields))
+            self._tune_delay(monotonic() - started)
         else:
             self._stars_only = "stars_only" in fields
 
@@ -517,6 +521,28 @@ class MarketWatcher:
             p.name: p.reject_reason(owner, listing.owner_name) for p in candidates
         }
         candidates = [p for p in candidates if rejected[p.name] is None]
+
+        # «Первая продажа» в том виде, в каком её вообще можно узнать: историю
+        # сделок Telegram не отдаёт, но логгер помнит, кого уже показывал.
+        # Продавец, чей лот уже уходил в темы, первый раз не продаёт
+        seller_id = getattr(owner, "user_id", None) or listing.owner_id
+        seen_lots, last_result = self.storage.seller_history(seller_id)
+        if seen_lots and candidates:
+            fresh = [p for p in candidates if not p.new_seller]
+            if not fresh:
+                self.stats.drop("уже показывали этого продавца")
+            candidates = fresh
+
+        # Насколько продавец не разбирается в подарках. Темы с порогом берут
+        # только совсем зелёных, остальным оценка задаёт лишь место в очереди
+        from naive import score as naive_score
+
+        naive = naive_score(owner, listing, floor_stars)
+        if candidates:
+            green = [p for p in candidates if naive >= p.min_naive]
+            if not green:
+                self.stats.drop("продавец слишком опытный")
+            candidates = green
         if not candidates:
             self.stats.owner += 1
             # Лот подходил темам по цене и виду — значит его срезал продавец.
@@ -535,20 +561,6 @@ class MarketWatcher:
         if not candidates or self.storage.slug_delivered(listing.slug):
             return 0
 
-        # «Первая продажа» в том виде, в каком её вообще можно узнать: историю
-        # сделок Telegram не отдаёт, но логгер помнит, кого уже показывал.
-        # Продавец, чей лот мы уже носили в темы, первый раз не продаёт
-        seller_id = getattr(owner, "user_id", None) or listing.owner_id
-        seen_before = self.storage.seller_history(seller_id)[0]
-        if seen_before:
-            fresh = [p for p in candidates if not p.new_seller]
-            if not fresh:
-                self.stats.owner += 1
-                self.stats.drop("уже показывали этого продавца")
-                self.storage.save_listing(listing, False)
-                return 0
-            candidates = fresh
-
         profile = candidates[0]
         if floor_stars:
             # Падающая коллекция — плохая покупка даже по цене ниже флора
@@ -559,13 +571,9 @@ class MarketWatcher:
         from storage import signals_row
 
         row = signals_row(listing.slug, profile.name, listing, owner, floor_stars)
-        # Тому, кому уже писали, второе холодное сообщение только вредит
-        seen_lots, last_result = self.storage.seller_history(row["owner_id"])
-        from naive import score as naive_score
-
         listing = replace(
             listing,
-            naive=naive_score(owner, listing, floor_stars),
+            naive=naive,
             sale_chance=self.scorer.score(row),
             chance_note=self.scorer.explain(row),
             # Пока отметок мало, порядок в очереди задаёт грубый приоритет:

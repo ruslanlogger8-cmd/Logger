@@ -43,6 +43,9 @@ class Profile:
     russian_only: bool = False    # русскоязычный продавец
     first_sale: bool = False      # у продавца это единственный лот на маркете
     new_seller: bool = False      # логгер этого продавца ещё ни разу не показывал
+    # Оценка «не в теме» (naive.py) не ниже этой: 0 — порога нет, 45 — новичок,
+    # 70 — человек, который явно не понимает, что продаёт
+    min_naive: int = 0
     no_traders: bool = False      # отсеять тех, кто сам заявил, что торгует
     stale: bool = False           # тема для лотов, которые давно висят
     private: bool = False         # лоты этой темы уходят в личку, а не в группу
@@ -218,9 +221,17 @@ class Profile:
 
     @classmethod
     def looks_female(cls, profile, name_hint: str = "") -> bool:
+        """Девушка ли продавец.
+
+        Имя и женские слова ищем всюду, фамилию по окончанию — только в нике,
+        имени и фамилии: в «о себе» на «-ина» кончается каждое второе слово.
+        """
         from names import is_female
 
-        return is_female(*cls._person(profile, name_hint))
+        hint, username, first, last, about = cls._person(profile, name_hint)
+        if is_female(hint, username, first, last, about):
+            return True
+        return is_female(username, first, last, surnames=True)
 
     @classmethod
     def looks_russian(cls, profile, name_hint: str = "") -> bool:
@@ -305,6 +316,7 @@ def profile_from_dict(data: dict, index: int) -> Profile:
         has_photo=bool(data.get("has_photo", False)),
         max_value_ratio=float(data.get("max_value_ratio", 0) or 0),
         new_seller=bool(data.get("new_seller", False)),
+        min_naive=int(data.get("min_naive", 0) or 0),
         new_account=bool(data.get("new_account", False)),
         free_messages=bool(data.get("free_messages", False)),
         only_stars=bool(data.get("only_stars", False)),

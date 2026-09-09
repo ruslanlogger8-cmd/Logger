@@ -73,6 +73,34 @@ class ScoreTest(unittest.TestCase):
         self.assertLess(without, with_photo)
 
 
+class ThresholdTest(unittest.TestCase):
+    """Тема с порогом берёт только тех, кто в подарках совсем не разбирается."""
+
+    def test_repo_config_keeps_the_threshold(self) -> None:
+        import json as _json
+        from pathlib import Path
+
+        from profiles import load_profiles
+
+        profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
+        self.assertTrue(profiles)
+        for topic in profiles:
+            self.assertEqual(topic.min_naive, 45, topic.name)
+
+        # Порог читается из конфига, а не зашит в код
+        loose = load_profiles(Path("/nonexistent.json"), _json.dumps([{"name": "Все"}]))
+        self.assertEqual(loose[0].min_naive, 0)
+
+    def test_green_seller_clears_the_bar(self) -> None:
+        value = naive.score(owner(), lot(700), floor_stars=1000)
+        self.assertGreaterEqual(value, 45)
+
+    def test_experienced_seller_does_not(self) -> None:
+        pro = owner(is_premium=True, level=5, nft_gifts=30, on_sale=4,
+                    user_id=OLD_ACCOUNT, about="коллекционирую подарки")
+        self.assertLess(naive.score(pro, lot(1000), floor_stars=1000), 45)
+
+
 class QueueOrderTest(unittest.TestCase):
     """Очередь отправки: зелёный продавец уходит раньше опытного."""
 
