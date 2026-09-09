@@ -480,6 +480,20 @@ class MarketWatcher:
         if not candidates or self.storage.slug_delivered(listing.slug):
             return 0
 
+        # «Первая продажа» в том виде, в каком её вообще можно узнать: историю
+        # сделок Telegram не отдаёт, но логгер помнит, кого уже показывал.
+        # Продавец, чей лот мы уже носили в темы, первый раз не продаёт
+        seller_id = getattr(owner, "user_id", None) or listing.owner_id
+        seen_before = self.storage.seller_history(seller_id)[0]
+        if seen_before:
+            fresh = [p for p in candidates if not p.new_seller]
+            if not fresh:
+                self.stats.owner += 1
+                self.stats.drop("уже показывали этого продавца")
+                self.storage.save_listing(listing, False)
+                return 0
+            candidates = fresh
+
         profile = candidates[0]
         if floor_stars:
             # Падающая коллекция — плохая покупка даже по цене ниже флора

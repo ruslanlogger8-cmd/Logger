@@ -219,7 +219,13 @@ class ProfileRoutingTest(unittest.TestCase):
                 return self.stars
 
         floors = FakeFloors()
-        watcher = self._watcher(profiles, floors=floors)
+        # Каждый лот — свой продавец: одного и того же логгер показывает раз
+        owners = {owner: (2, 1) for owner in (11, 12, 13, 14)}
+        # Ник мужской: иначе лот заберёт тема «Девочки» — она первая
+        nicks = {owner: f"ivan{owner}" for owner in owners}
+        watcher = self._watcher(
+            profiles, floors=floors, checker=FakeOwnerChecker(owners, nicks)
+        )
         watcher.ton_rate.observe(1400, 10.0)  # курс 140 звёзд за TON
 
         for index, (ton, expected) in enumerate((
@@ -229,12 +235,12 @@ class ProfileRoutingTest(unittest.TestCase):
         )):
             self.notifier.sent.clear()
             floors.stars = int(ton * 140)
-            # Каждый лот — отдельный продавец, иначе это уже не первая продажа
             watcher._lots_by_owner.clear()
             # Фон не чёрный, иначе лот заберёт тема чёрного фона — она первая
             # Цена по флору, иначе лот срежет потолок «не дороже +30%»
             listing = _to_listing(
-                raw_gift(f"Gift-{index}", floors.stars, 3, "Ivory"), gift_id=1
+                raw_gift(f"Gift-{index}", floors.stars, 11 + index, "Ivory"),
+                gift_id=1,
             )
             asyncio.run(watcher._handle_profiles(listing))
             hits = [n for n, _ in self.notifier.sent if n in price_topics]
@@ -245,7 +251,7 @@ class ProfileRoutingTest(unittest.TestCase):
         floors.stars = 140 * 40
         watcher._lots_by_owner.clear()
         asyncio.run(watcher._handle_profiles(
-            _to_listing(raw_gift("Gift-99", floors.stars, 3, "Ivory"), gift_id=1)
+            _to_listing(raw_gift("Gift-99", floors.stars, 14, "Ivory"), gift_id=1)
         ))
         self.assertEqual(
             [n for n, _ in self.notifier.sent if n in price_topics], []

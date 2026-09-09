@@ -42,6 +42,7 @@ class Profile:
     has_photo: bool = False       # у продавца стоит аватарка
     russian_only: bool = False    # русскоязычный продавец
     first_sale: bool = False      # у продавца это единственный лот на маркете
+    new_seller: bool = False      # логгер этого продавца ещё ни разу не показывал
     no_traders: bool = False      # отсеять тех, кто сам заявил, что торгует
     stale: bool = False           # тема для лотов, которые давно висят
     private: bool = False         # лоты этой темы уходят в личку, а не в группу
@@ -287,6 +288,7 @@ def profile_from_dict(data: dict, index: int) -> Profile:
         max_rarity_permille=int(data.get("max_rarity_permille", 0)),
         has_username=bool(data.get("has_username", False)),
         has_photo=bool(data.get("has_photo", False)),
+        new_seller=bool(data.get("new_seller", False)),
         new_account=bool(data.get("new_account", False)),
         free_messages=bool(data.get("free_messages", False)),
         only_stars=bool(data.get("only_stars", False)),

@@ -81,6 +81,63 @@ class NewbieTest(unittest.TestCase):
         )
 
 
+class SeenBeforeTest(unittest.TestCase):
+    """Продавца, которого логгер уже показывал, второй раз не носим."""
+
+    def setUp(self) -> None:
+        import tempfile
+
+        from storage import Storage
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / "market.db"
+        self.storage = Storage(self.db)
+        self.addCleanup(self.storage.close)
+
+    def _watcher(self, profiles):
+        import sys as _sys
+
+        _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from market_watcher import MarketWatcher
+        from test_market import FakeOwnerChecker
+        from test_profiles import RecordingNotifier
+        from test_watcher import make_config
+
+        self.notifier = RecordingNotifier()
+        return MarketWatcher(
+            None, make_config(self.db), self.storage, self.notifier,
+            FakeOwnerChecker({1: (2, 1)}, {1: "nastya_kotik"}), None, profiles,
+        )
+
+    def _topics(self, new_seller: bool):
+        return load_profiles(Path("/nonexistent.json"), json.dumps([
+            {"name": "Все", "new_seller": new_seller},
+        ]))
+
+    def _sell(self, watcher, slug: str) -> list[str]:
+        import asyncio
+
+        from market_watcher import _to_listing
+        from test_market import raw_gift
+
+        self.notifier.sent.clear()
+        watcher._lots_by_owner.clear()
+        listing = _to_listing(raw_gift(slug, 1000, 1), gift_id=1)
+        asyncio.run(watcher._handle_profiles(listing))
+        return [name for name, _ in self.notifier.sent]
+
+    def test_second_lot_of_the_same_seller_is_skipped(self) -> None:
+        watcher = self._watcher(self._topics(True))
+        self.assertEqual(self._sell(watcher, "A-1"), ["Все"], "первый лот идёт")
+        self.assertEqual(self._sell(watcher, "A-2"), [], "второй — уже нет")
+
+    def test_without_the_flag_the_seller_comes_back(self) -> None:
+        watcher = self._watcher(self._topics(False))
+        self.assertEqual(self._sell(watcher, "B-1"), ["Все"])
+        self.assertEqual(self._sell(watcher, "B-2"), ["Все"])
+
+
 class RepoConfigTest(unittest.TestCase):
     def test_every_topic_wants_a_russian_newbie(self) -> None:
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
@@ -89,6 +146,7 @@ class RepoConfigTest(unittest.TestCase):
             self.assertTrue(topic.russian_only, topic.name)
             self.assertTrue(topic.no_traders, topic.name)
             self.assertTrue(topic.first_sale, topic.name)
+            self.assertTrue(topic.new_seller, topic.name)
             self.assertEqual(topic.owner_gifts_range, (1, 3), topic.name)
             self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
 
