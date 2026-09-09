@@ -976,7 +976,7 @@ def ads_pitch(sales: "SalesBot") -> str:
     )
 
 
-def ads_keyboard(sales: "SalesBot") -> dict:
+def ads_keyboard(sales: "SalesBot", user_id: int | None = None) -> dict:
     from sales.ads import PLANS
 
     rows = [
@@ -984,6 +984,11 @@ def ads_keyboard(sales: "SalesBot") -> dict:
                  callback_data=f"adbuy:{plan.id}")]
         for plan in PLANS
     ]
+    # Хозяин размещает без оплаты — он же и получает деньги
+    if user_id is not None and sales is not None and sales.is_admin(user_id):
+        rows.append([
+            _button(sales, "admin", "Разместить бесплатно", callback_data="a:post")
+        ])
     rows.append([_button(sales, "back", "Назад", callback_data="menu")])
     return {"inline_keyboard": rows}
 
@@ -1003,7 +1008,8 @@ def ad_methods_keyboard(plan, sales: "SalesBot" = None) -> dict:
 @router.callback_query(F.data == "ads")
 async def ads_menu(callback: CallbackQuery, sales: SalesBot) -> None:
     await _reply(
-        callback.message.edit_text, sales, ads_pitch(sales), ads_keyboard(sales)
+        callback.message.edit_text, sales, ads_pitch(sales),
+        ads_keyboard(sales, callback.from_user.id),
     )
     await callback.answer()
 
@@ -1786,6 +1792,9 @@ async def admin_ads(callback: CallbackQuery, sales: SalesBot) -> None:
         )]
         for ad in waiting
     ]
+    rows.append([
+        _button(sales, "note", "Разместить самому", callback_data="a:post")
+    ])
     rows.append([_button(sales, "back", "Назад", callback_data="a:menu")])
     await _reply(callback.message.edit_text, sales, head, {"inline_keyboard": rows})
     await callback.answer()
@@ -1889,9 +1898,10 @@ async def admin_post(callback: CallbackQuery, sales: SalesBot) -> None:
     sales.awaiting_admin[callback.from_user.id] = "post"
     await _reply(
         callback.message.edit_text, sales,
-        f"{badge(sales, 'note')} <b>Пост в боте</b>\n\n"
+        f"{badge(sales, 'note')} <b>Своя реклама</b>\n\n"
         f"{badge(sales, 'info')} Пришли текст одним сообщением — покажу и спрошу, "
-        "куда отправить: всем в личку или в группу.",
+        "куда отправить: всем в личку, с закрепом или в группу.\n"
+        f"{badge(sales, 'ok')} Тебе это бесплатно.",
         {"inline_keyboard": [[
             _button(sales, "back", "Отмена", callback_data="a:menu")
         ]]},

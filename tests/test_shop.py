@@ -121,6 +121,7 @@ class AdsTest(unittest.TestCase):
         self.store = SalesStore(Path(self.tmp.name) / "sales.db")
         self.addCleanup(self.store.close)
 
+
     def test_plans_are_ad_plans(self) -> None:
         for plan in PLANS:
             self.assertTrue(is_ad_plan(plan.id), plan.id)
@@ -132,6 +133,11 @@ class AdsTest(unittest.TestCase):
             [a for a in actions(ads_keyboard(None)) if a.startswith("adbuy:")],
             [f"adbuy:{plan.id}" for plan in PLANS],
         )
+
+    def test_admin_places_ads_without_paying(self) -> None:
+        sales = make_sales(self.store, admin=1)
+        self.assertIn("a:post", actions(ads_keyboard(sales, 1)))
+        self.assertNotIn("a:post", actions(ads_keyboard(sales, 7)))
 
     def test_order_goes_paid_review_published(self) -> None:
         ad = self.store.create_ad(7, "ad:pin", "stars", "nastya")
