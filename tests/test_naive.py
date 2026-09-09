@@ -123,7 +123,8 @@ class ThresholdTest(unittest.TestCase):
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
         self.assertTrue(profiles)
         for topic in profiles:
-            self.assertEqual(topic.min_naive, naive.HIGH, topic.name)
+            # Порога нет: оценка поднимает лучших в очереди, но лот не выбрасывает
+            self.assertEqual(topic.min_naive, 0, topic.name)
 
         # Порог читается из конфига, а не зашит в код
         loose = load_profiles(Path("/nonexistent.json"), _json.dumps([{"name": "Все"}]))
