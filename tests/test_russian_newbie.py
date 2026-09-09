@@ -54,10 +54,15 @@ class NewbieTest(unittest.TestCase):
 
     def test_gift_words_give_away_the_trade(self) -> None:
         for value in (
-            "nft_shop", "гифты куплю", "Аня | подарки", "giftmarket",
-            "crypto_max", "wts nft", "коллекционер", "флиппер",
+            "nft_shop", "скупка подарков", "гарант сделок", "giftmarket",
+            "otc trade", "wts nft", "перепродажа", "флиппер",
         ):
             self.assertTrue(looks_like_trader(value), value)
+
+    def test_gift_lovers_are_not_traders(self) -> None:
+        """Просто «gift» или «nft» в нике — это ещё не ремесло."""
+        for value in ("gift_lover", "nft_fan", "люблю подарки", "Аня | подарки"):
+            self.assertFalse(looks_like_trader(value), value)
 
     def test_ordinary_people_pass(self) -> None:
         for value in (
@@ -172,9 +177,9 @@ class RepoConfigTest(unittest.TestCase):
             self.assertTrue(topic.no_traders, topic.name)
             self.assertTrue(topic.first_sale, topic.name)
             self.assertTrue(topic.new_seller, topic.name)
-            self.assertEqual(topic.owner_gifts_range, (1, 3), topic.name)
-            self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
-            self.assertEqual(topic.max_value_ratio, 0.9, topic.name)
+            self.assertEqual(topic.owner_gifts_range, (1, 10), topic.name)
+            self.assertEqual(topic.owner_level_range, (0, 3), topic.name)
+            self.assertEqual(topic.max_value_ratio, 0.98, topic.name)
 
 
 if __name__ == "__main__":

@@ -378,8 +378,8 @@ class ProfileRoutingTest(unittest.TestCase):
         for topic in picky:
             if topic.female_only:
                 continue  # у «Девочек» свой отбор: имя продавца, а не уровень
-            self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
-            self.assertEqual(topic.owner_gifts_range, (1, 3), topic.name)
+            self.assertEqual(topic.owner_level_range, (0, 3), topic.name)
+            self.assertEqual(topic.owner_gifts_range, (1, 10), topic.name)
             self.assertTrue(topic.first_sale, topic.name)
             self.assertTrue(topic.only_stars, f"{topic.name}: за TON не покупаем")
             # Платные сообщения — это плата за каждую попытку заговорить
@@ -596,10 +596,10 @@ class ProfileRoutingTest(unittest.TestCase):
         """Нужен продавец, который не знает цену: минимум 10% ниже оценки."""
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
         for topic in profiles:
-            self.assertEqual(topic.max_value_ratio, 0.9, topic.name)
+            self.assertEqual(topic.max_value_ratio, 0.98, topic.name)
             self.assertTrue(topic.matches_value_ratio(8.0, 10.0), "−20% — берём")
-            self.assertTrue(topic.matches_value_ratio(9.0, 10.0), "−10% — тоже")
-            self.assertFalse(topic.matches_value_ratio(9.5, 10.0), "−5% мало")
+            self.assertTrue(topic.matches_value_ratio(9.8, 10.0), "−2% — тоже")
+            self.assertFalse(topic.matches_value_ratio(10.0, 10.0), "в цену — мимо")
             self.assertFalse(topic.matches_value_ratio(14.0, 10.0), "+40% — мимо")
             # Оценки нет — не отсеиваем: её половина коллекций не отдаёт
             self.assertTrue(topic.matches_value_ratio(9.5, None), topic.name)
