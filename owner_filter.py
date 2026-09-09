@@ -39,6 +39,8 @@ class OwnerProfile:
     last_name: str = ""
     about: str = ""  # «о себе»: по нему тоже виден язык продавца
     on_sale: int = 0  # сколько его подарков выставлено на маркет прямо сейчас
+    has_photo: bool = False  # есть аватарка; пол по ней не определить, но
+                             # пустой профиль — это чаще магазин, чем человек
     seen_days: int | None = None  # давность визита в днях; None — скрыто
     online: bool = False  # прямо сейчас в сети (или вышел минуту назад)
 
@@ -172,6 +174,7 @@ class OwnerChecker:
             on_sale=on_sale,
             seen_days=_seen_days(entity),
             online=_online(entity),
+            has_photo=getattr(entity, "photo", None) is not None,
         )
         if len(self._cache) >= CACHE_MAX:
             self._cache.clear()  # проще обнулить, чем вести LRU ради процесса-одиночки

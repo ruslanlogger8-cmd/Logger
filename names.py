@@ -38,6 +38,16 @@ svetlana taisia tamara tanya tatiana tatyana tina ulyana uliana ulya vera
 veronica veronika victoria viktoria viktoriya vika violetta violet vlada
 vladislava valentina valeria valeriya varvara varya vasilisa willow yana
 yasmina yaroslava yulia yuliya yulya zarina zhanna zlata zoe zoya
+aizhan akmaral ayauzhan altynay bakhyt dinara gauhar gulmira gulnur indira
+madina meruert nazgul saltanat sholpan tomiris zhanel zhansaya
+lola nilufar sevara shahzoda zilola gulnoza dilnoza malika nodira
+anahit ani arevik gayane lusine mariam narine siranush tamar tatevik
+adelia amaliya emiliya evangelina karolin ksenia leyla liana milania miroslava
+nika nikol regina rushana safiya samira sara sarra taisiya ulyana zarema zulfiya
+abigail addison aria aubrey audrey ava bella brooklyn camila claire eleanor
+elena ella ellie eloise everly genesis hazel isabel ivy jade jasmine layla
+leilani lila lillian luna maeve natalie nova nyla paisley penelope riley
+savannah scarlett sienna skylar stella violet zoey
 sofi sofie nastenka nastyushka alenka alyona alyonka anyuta arisha ilonka
 katyusha kseniya ksyusha lerochka lizonka mashenka mashulya nastyusha
 olesya polinka svetka svetlanka tanyusha varyusha veronichka vikulya
@@ -46,6 +56,11 @@ yulechka yulianna milashka kroshka lapochka solnyshko
 
 # Кириллица: как имя чаще всего написано в профиле
 CYRILLIC_NAMES = """
+айжан акмарал алтынай бахыт гаухар гульмира гульнур индира мадина меруерт
+назгуль салтанат шолпан томирис жанель жансая нилуфар севара шахзода зилола
+гульноза дильноза нодира анаит ани аревик гаяне лусине мариам нарине сирануш
+тамар татевик амалия эмилия эвангелина каролина леана лиана милания никол
+регина рушана сафия самира сарра таисия зарема зульфия эльвира эльмира
 аврора агата ада аделина азиза аида айгуль айна алена алевтина александра
 алена алеся алина алиса алия алла альбина альбертина амина амира анастасия
 ангелина анжела анжелика анна антонина анфиса ариадна ариана арина ася
@@ -119,6 +134,11 @@ matvey mikhail miroslav nikita nikolay oleg pavel petr pyotr platon prokhor
 rodion roman ruslan rustam savely semyon sergey sergei stanislav stepan svyatoslav
 taras timofey timur tikhon valentin valery vasily viktor victor vitaly vladimir
 vladislav vlad vsevolod yakov yaroslav yegor yury yuri zakhar
+vanya vova dima dimon zhora kolya kostya lekha maks misha pasha petya sanya
+seryoga slava stas tolya tyoma vitya vadik yura grisha borya senya romka
+gosha kesha danya dan den edik
+adam ahmed ali amir arsen aslan bekzat daniyar dias erlan islam karim kerim
+magomed murat nurlan rakhim ramil ramazan renat sardor shohruh temur ulugbek
 """
 
 # Мужские русские имена кириллицей
@@ -131,6 +151,11 @@ MALE_CYRILLIC = """
 петр пётр платон прохор родион роман руслан рустам савелий семен семён сергей
 станислав степан святослав тарас тимофей тимур тихон федор фёдор эдуард юрий
 яков ярослав
+ваня вова дима димон денчик жора коля костя леха лёха макс миша паша петя
+саня серега серёга слава стас толя тема тёма витя вадик юра гриша боря
+андрюха андрюша сеня рома ромка гоша кеша даня данил дэн эдик
+адам ахмед али амир арсен аслан бекзат данияр диас ерлан ислам карим керим
+магомед мурат нурлан рахим рамиль рамазан ренат сардор шухрат темур улугбек
 """
 
 
@@ -246,12 +271,52 @@ def is_russian(*values: str) -> bool:
     return False
 
 
+MALE_NAMES = _words(MALE_LATIN) | _words(MALE_CYRILLIC)
+_MALE_BY_LENGTH = _by_length(MALE_NAMES)
+
+# Женские окончания фамилий: «Иванова», «Соколова», «Донская», «Ilyina».
+FEMALE_SURNAME_ENDS = (
+    "ова", "ева", "ёва", "ина", "ына", "ская", "цкая", "ская", "шная",
+    "ova", "eva", "ina", "yna", "skaya", "tskaya",
+)
+MIN_SURNAME = 6  # короче — это уже не фамилия, а «дина» или «нина»
+
+
+def is_male(*values: str) -> bool:
+    """Мужское имя в нике или имени профиля.
+
+    Нужно не само по себе, а чтобы перебивать женское совпадение: «ivan_nastya»
+    и «Дима и Настя» — это мужчина или магазин, в женскую тему им не надо.
+    """
+    for value in values:
+        for token in tokens(value):
+            if token in NAMES or female_surname(token):
+                continue  # женское имя или женская фамилия — точно не мужчина
+            if token in MALE_NAMES or _starts_with(token, _MALE_BY_LENGTH):
+                return True
+    return False
+
+
+def female_surname(token: str) -> bool:
+    """Женская фамилия по окончанию. Мужские формы («Иванов») сюда не попадают."""
+    if len(token) < MIN_SURNAME or token in MALE_NAMES:
+        return False
+    return token.endswith(FEMALE_SURNAME_ENDS)
+
+
 def is_female(*values: str) -> bool:
-    """Есть ли женское имя хоть в одном из переданных кусков профиля."""
+    """Женский ли продавец: имя, уменьшительное, женское слово или фамилия.
+
+    Мужское имя рядом всё отменяет — лучше пропустить девушку, чем прислать в
+    тему мужчину: одна ошибка видна сразу, а недобор незаметен.
+    """
+    found = False
     for value in values:
         for token in tokens(value):
             if token in EXCEPTIONS:
                 continue
-            if token in NAMES or _starts_with_name(token):
-                return True
-    return False
+            if token in NAMES or _starts_with_name(token) or female_surname(token):
+                found = True
+    if not found:
+        return False
+    return not is_male(*values)

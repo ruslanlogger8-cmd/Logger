@@ -1,0 +1,93 @@
+"""Отбор девушек: ловим женщин, не пропускаем мужчин."""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from types import SimpleNamespace
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from names import female_surname, is_female, is_male  # noqa: E402
+from profiles import Profile  # noqa: E402
+
+
+class FemaleTest(unittest.TestCase):
+    def test_names_and_nicknames(self) -> None:
+        for value in (
+            "nastya_kotik", "Настя", "Ксюша", "Алиса", "Vika", "Кристина",
+            "mashenka", "Настюша", "Айгуль", "gulnara", "Айжан", "Нилуфар",
+            "Мариам", "Nikol", "sofie", "Ева",
+        ):
+            self.assertTrue(is_female(value), value)
+
+    def test_female_surnames(self) -> None:
+        for value in ("Иванова Мария", "Соколова", "ivanova", "Донская", "Ильина"):
+            self.assertTrue(is_female(value), value)
+
+    def test_male_surname_is_not_female(self) -> None:
+        for value in ("Иванов", "Соколов", "Донской"):
+            self.assertFalse(is_female(value), value)
+
+    def test_men_never_pass(self) -> None:
+        for value in (
+            "ivan", "Иван", "vlad", "Влад", "dmitry", "Никита", "Мурат",
+            "antonio", "Ярослав", "Владислав", "Тимур",
+        ):
+            self.assertFalse(is_female(value), value)
+            self.assertTrue(is_male(value), value)
+
+    def test_male_next_to_female_wins(self) -> None:
+        """«Дима и Настя» — это магазин или пара, в тему девушек не надо."""
+        for value in ("ivan_nastya_shop", "Дима и Настя", "Ева и Дима", "dima_nastya"):
+            self.assertFalse(is_female(value), value)
+
+    def test_unisex_stays_out(self) -> None:
+        for value in ("sasha", "Женя", "Валя", "nft_shop"):
+            self.assertFalse(is_female(value), value)
+
+    def test_surname_needs_length(self) -> None:
+        self.assertFalse(female_surname("дина"), "короткое имя — не фамилия")
+        self.assertTrue(female_surname("иванова"))
+
+
+class PhotoFilterTest(unittest.TestCase):
+    """Пол по фото не определить, но пустой профиль — обычно магазин."""
+
+    def _seller(self, **fields):
+        base = dict(
+            username="nastya", first_name="Настя", last_name="", about="",
+            nft_gifts=2, level=1, hidden=False, has_photo=True,
+        )
+        base.update(fields)
+        profile = SimpleNamespace(**base)
+        profile.fits = lambda gifts, level: True
+        return profile
+
+    def _topic(self) -> Profile:
+        return Profile(name="Девочки", female_only=True, has_photo=True)
+
+    def test_seller_with_photo_passes(self) -> None:
+        self.assertIsNone(self._topic().reject_reason(self._seller()))
+
+    def test_seller_without_photo_is_dropped(self) -> None:
+        self.assertEqual(
+            self._topic().reject_reason(self._seller(has_photo=False)),
+            "нет аватарки",
+        )
+
+    def test_man_with_photo_is_still_a_man(self) -> None:
+        self.assertEqual(
+            self._topic().reject_reason(
+                self._seller(username="ivan", first_name="Иван")
+            ),
+            "не женское имя",
+        )
+
+    def test_topic_without_the_flag_ignores_photos(self) -> None:
+        topic = Profile(name="Все", female_only=True)
+        self.assertIsNone(topic.reject_reason(self._seller(has_photo=False)))
+
+
+if __name__ == "__main__":
+    unittest.main()

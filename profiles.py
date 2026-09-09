@@ -39,6 +39,7 @@ class Profile:
     free_messages: bool = False   # брать только тех, кому можно писать бесплатно
     only_stars: bool = False      # брать только лоты, выставленные за звёзды
     female_only: bool = False     # женское имя в нике или в имени профиля
+    has_photo: bool = False       # у продавца стоит аватарка
     russian_only: bool = False    # русскоязычный продавец
     first_sale: bool = False      # у продавца это единственный лот на маркете
     no_traders: bool = False      # отсеять тех, кто сам заявил, что торгует
@@ -141,6 +142,8 @@ class Profile:
             return "профиль закрыт" if self.requires_owner() else None
         if self.female_only and not self.looks_female(profile, name_hint):
             return "не женское имя"
+        if self.has_photo and not getattr(profile, "has_photo", False):
+            return "нет аватарки"
         if self.russian_only and not self.looks_russian(profile, name_hint):
             return "не русскоязычный"
         if self.has_username and not (getattr(profile, "username", "") or "").strip():
@@ -216,6 +219,7 @@ class Profile:
     def wants_owner_check(self) -> bool:
         return (
             self.has_username
+            or self.has_photo
             or self.new_account
             or self.free_messages
             or self.female_only
@@ -282,6 +286,7 @@ def profile_from_dict(data: dict, index: int) -> Profile:
         owner_level_range=_range(data.get("owner_level"), (0, 10_000)),
         max_rarity_permille=int(data.get("max_rarity_permille", 0)),
         has_username=bool(data.get("has_username", False)),
+        has_photo=bool(data.get("has_photo", False)),
         new_account=bool(data.get("new_account", False)),
         free_messages=bool(data.get("free_messages", False)),
         only_stars=bool(data.get("only_stars", False)),

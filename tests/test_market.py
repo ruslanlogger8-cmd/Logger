@@ -75,7 +75,7 @@ class FakeOwnerChecker:
         return OwnerProfile(
             username=self.usernames.get(user, str(user)),
             nft_gifts=data[0], level=data[1], user_id=NEW_ACCOUNT_ID + user,
-            on_sale=1, seen_days=0, online=True,
+            on_sale=1, seen_days=0, online=True, has_photo=True,
         )
 
 

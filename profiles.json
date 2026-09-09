@@ -9,7 +9,8 @@
     "free_messages": true,
     "female_only": true,
     "no_traders": true,
-    "vip_free": true
+    "vip_free": true,
+    "has_photo": true
   },
   {
     "name": "1 – 5 TON",
