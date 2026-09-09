@@ -377,7 +377,7 @@ class ProfileRoutingTest(unittest.TestCase):
         for topic in picky:
             if topic.female_only:
                 continue  # у «Девочек» свой отбор: имя продавца, а не уровень
-            self.assertEqual(topic.owner_level_range, (0, 3), topic.name)
+            self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
             self.assertEqual(topic.owner_gifts_range, (1, 3), topic.name)
             self.assertTrue(topic.first_sale, topic.name)
             self.assertTrue(topic.only_stars, f"{topic.name}: за TON не покупаем")

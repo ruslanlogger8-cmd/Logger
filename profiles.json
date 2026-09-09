@@ -15,7 +15,7 @@
     "first_sale": true,
     "owner_level": [
       0,
-      3
+      1
     ],
     "owner_gifts": [
       1,
@@ -33,7 +33,7 @@
     "free_messages": true,
     "owner_level": [
       0,
-      3
+      1
     ],
     "owner_gifts": [
       1,
@@ -59,7 +59,7 @@
     "free_messages": true,
     "owner_level": [
       0,
-      3
+      1
     ],
     "owner_gifts": [
       1,
@@ -85,7 +85,7 @@
     "free_messages": true,
     "owner_level": [
       0,
-      3
+      1
     ],
     "owner_gifts": [
       1,
