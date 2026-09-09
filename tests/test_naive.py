@@ -20,6 +20,7 @@ def owner(**fields):
         username="nastya", first_name="Настя", last_name="", about="",
         is_premium=False, level=0, nft_gifts=1, on_sale=1,
         user_id=NEW_ACCOUNT, has_photo=True,
+        has_channel=False, has_business=False, has_birthday=False,
     )
     base.update(fields)
     return SimpleNamespace(**base)
@@ -71,6 +72,43 @@ class ScoreTest(unittest.TestCase):
         with_photo = naive.score(owner(), lot(700), floor_stars=1000)
         without = naive.score(owner(has_photo=False), lot(700), floor_stars=1000)
         self.assertLess(without, with_photo)
+
+
+class ProfileDepthTest(unittest.TestCase):
+    """Оформленный профиль выдаёт человека, который телеграм знает хорошо."""
+
+    def test_own_channel_drops_the_score(self) -> None:
+        plain = naive.score(owner(), lot(700), floor_stars=1000)
+        with_channel = naive.score(
+            owner(has_channel=True), lot(700), floor_stars=1000
+        )
+        self.assertLess(with_channel, plain)
+
+    def test_business_hours_drop_it_too(self) -> None:
+        plain = naive.score(owner(), lot(700), floor_stars=1000)
+        business = naive.score(
+            owner(has_business=True), lot(700), floor_stars=1000
+        )
+        self.assertLess(business, plain)
+
+    def test_dressed_up_profile_falls_under_the_bar(self) -> None:
+        """Канал, часы работы, день рождения и био — это не случайный человек."""
+        active = owner(
+            level=1, about="Эгоцентрист", has_channel=True,
+            has_business=True, has_birthday=True, user_id=5_000_000_000,
+        )
+        self.assertLess(naive.score(active, lot(520), floor_stars=600), 45)
+
+    def test_missing_fields_are_not_punished(self) -> None:
+        """Старая база профилей этих полей не знает — оценка не должна падать."""
+        from types import SimpleNamespace
+
+        old = SimpleNamespace(
+            username="nastya", first_name="Настя", last_name="", about="",
+            is_premium=False, level=0, nft_gifts=1, on_sale=1,
+            user_id=NEW_ACCOUNT, has_photo=True,
+        )
+        self.assertGreaterEqual(naive.score(old, lot(700), floor_stars=1000), 45)
 
 
 class ThresholdTest(unittest.TestCase):

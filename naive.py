@@ -23,6 +23,11 @@ WEIGHTS = {
 }
 TRADER_PENALTY = 40        # в профиле род занятий: скупка, гарант, маркет
 NO_PHOTO_PENALTY = 10      # без аватарки чаще магазины и боты
+# Оформленный профиль: свой канал, часы работы, адрес, день рождения. Человек,
+# который всё это завёл, телеграм знает хорошо — и цену подарка тоже
+CHANNEL_PENALTY = 20
+BUSINESS_PENALTY = 20
+BIRTHDAY_PENALTY = 5
 
 HIGH = 70   # «совсем зелёный»
 MID = 45    # «похоже на новичка»
@@ -94,6 +99,12 @@ def score(owner, listing=None, floor_stars: int | None = None) -> int:
         points -= TRADER_PENALTY
     if not getattr(owner, "has_photo", True):
         points -= NO_PHOTO_PENALTY
+    if getattr(owner, "has_channel", False):
+        points -= CHANNEL_PENALTY
+    if getattr(owner, "has_business", False):
+        points -= BUSINESS_PENALTY
+    if getattr(owner, "has_birthday", False):
+        points -= BIRTHDAY_PENALTY
 
     return max(0, min(100, points))
 

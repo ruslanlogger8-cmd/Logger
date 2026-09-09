@@ -41,6 +41,11 @@ class OwnerProfile:
     on_sale: int = 0  # сколько его подарков выставлено на маркет прямо сейчас
     has_photo: bool = False  # есть аватарка; пол по ней не определить, но
                              # пустой профиль — это чаще магазин, чем человек
+    # Оформленный профиль: свой канал, рабочие часы, адрес, день рождения.
+    # Человек, который всё это заполнил, живёт в телеграме и цену подарка знает
+    has_channel: bool = False
+    has_business: bool = False
+    has_birthday: bool = False
     seen_days: int | None = None  # давность визита в днях; None — скрыто
     online: bool = False  # прямо сейчас в сети (или вышел минуту назад)
 
@@ -175,6 +180,12 @@ class OwnerChecker:
             seen_days=_seen_days(entity),
             online=_online(entity),
             has_photo=_has_photo(entity),
+            has_channel=_has(user_full, ("personal_channel_id",)),
+            has_business=_has(user_full, (
+                "business_work_hours", "business_location", "business_intro",
+                "business_greeting_message", "business_away_message",
+            )),
+            has_birthday=_has(user_full, ("birthday",)),
         )
         if len(self._cache) >= CACHE_MAX:
             self._cache.clear()  # проще обнулить, чем вести LRU ради процесса-одиночки
@@ -272,6 +283,11 @@ def _online(entity) -> bool:
     if was is None:
         return False
     return (datetime.now(timezone.utc) - was).total_seconds() <= ONLINE_GRACE
+
+
+def _has(user_full, fields: tuple[str, ...]) -> bool:
+    """Заполнено ли хоть одно из полей профиля."""
+    return any(getattr(user_full, field, None) is not None for field in fields)
 
 
 def _has_photo(entity) -> bool:
