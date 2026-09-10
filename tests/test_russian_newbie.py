@@ -179,14 +179,18 @@ class UnderpricedTest(unittest.TestCase):
 
 
 class RepoConfigTest(unittest.TestCase):
-    def test_every_topic_wants_a_russian_newbie(self) -> None:
+    def test_every_topic_wants_a_newbie(self) -> None:
+        """Набор фильтров тот же, с каким логгер начинал работать."""
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
         self.assertTrue(profiles)
         for topic in profiles:
-            self.assertTrue(topic.russian_only, topic.name)
+            self.assertTrue(topic.only_stars, topic.name)
+            self.assertTrue(topic.free_messages, topic.name)
             self.assertTrue(topic.no_traders, topic.name)
             self.assertTrue(topic.first_sale, topic.name)
-            self.assertTrue(topic.new_seller, topic.name)
+            # Язык продавца и повторные показы поток не режут
+            self.assertFalse(topic.russian_only, topic.name)
+            self.assertFalse(topic.new_seller, topic.name)
             self.assertEqual(topic.owner_gifts_range, (1, 3), topic.name)
             self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
 
