@@ -161,18 +161,21 @@ class QueueOrderTest(unittest.TestCase):
 
         return SendQueue(notifier=None, batch=5, interval=0)
 
-    def _listing(self, slug: str, chance):
+    def _listing(self, slug: str, chance, seen_at: float = 0.0):
         from types import SimpleNamespace
 
-        return SimpleNamespace(slug=slug, sale_chance=chance)
+        return SimpleNamespace(slug=slug, sale_chance=chance, seen_at=seen_at)
 
-    def test_best_chance_goes_first(self) -> None:
+    def test_oldest_find_goes_first(self) -> None:
+        """Порядок — по дате находки: шанс сделки очередь больше не решает."""
         queue = self._queue()
-        for slug, chance in (("low", 0.2), ("high", 0.8), ("mid", 0.5)):
-            queue.enqueue(self._listing(slug, chance), None, None, None, None)
+        for slug, chance, seen in (
+            ("second", 0.2, 200.0), ("first", 0.8, 100.0), ("third", 0.5, 300.0)
+        ):
+            queue.enqueue(self._listing(slug, chance, seen), None, None, None, None)
 
         order = [card[0].slug for card in queue.take()]
-        self.assertEqual(order, ["high", "mid", "low"])
+        self.assertEqual(order, ["first", "second", "third"])
 
     def test_online_seller_still_wins(self) -> None:
         from types import SimpleNamespace

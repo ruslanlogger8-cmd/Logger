@@ -9,7 +9,7 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import naive  # noqa: E402
-from dispatcher import _chance  # noqa: E402
+from dispatcher import _found_at  # noqa: E402
 
 NEW_ACCOUNT = 7_900_000_000
 OLD_ACCOUNT = 100_000_000
@@ -142,24 +142,19 @@ class ThresholdTest(unittest.TestCase):
 
 
 class QueueOrderTest(unittest.TestCase):
-    """Очередь отправки: зелёный продавец уходит раньше опытного."""
+    """Оценка помечает продавца в карточке, но очередь идёт по дате находки."""
 
-    def _card(self, naive_score: int, chance: float | None = None):
-        return (SimpleNamespace(naive=naive_score, sale_chance=chance, priority=0.5),)
-
-    def test_green_goes_first(self) -> None:
-        cards = [self._card(10), self._card(90), self._card(50)]
-        cards.sort(key=_chance, reverse=True)
-        self.assertEqual([card[0].naive for card in cards], [90, 50, 10])
-
-    def test_chance_still_matters(self) -> None:
-        """При равной наивности вперёд идёт тот, у кого выше шанс сделки."""
-        low = self._card(50, chance=0.1)
-        high = self._card(50, chance=0.9)
-        self.assertGreater(_chance(high), _chance(low))
+    def test_order_follows_the_find_time(self) -> None:
+        cards = [
+            (SimpleNamespace(naive=90, seen_at=300.0),),
+            (SimpleNamespace(naive=10, seen_at=100.0),),
+            (SimpleNamespace(naive=50, seen_at=200.0),),
+        ]
+        cards.sort(key=_found_at)
+        self.assertEqual([card[0].naive for card in cards], [10, 50, 90])
 
     def test_card_without_the_field_does_not_break(self) -> None:
-        self.assertIsInstance(_chance((SimpleNamespace(),)), float)
+        self.assertEqual(_found_at((SimpleNamespace(),)), 0.0)
 
 
 if __name__ == "__main__":

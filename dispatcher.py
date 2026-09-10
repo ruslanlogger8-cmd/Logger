@@ -1,5 +1,7 @@
 """Очередь отправки: карточка уходит сразу, залп — пачками.
 
+Порядок внутри пачки — по дате находки: что нашли раньше, то и уходит раньше.
+
 Логгер за круг может найти сразу десятки лотов. Вывалить их подряд нельзя:
 Telegram ответит 429, а канал превратится в кашу. Но и держать одиночную
 находку двадцать секунд нельзя тем более — продавец в этот момент в телефоне,
@@ -16,20 +18,14 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-def _chance(card: tuple) -> float:
-    """Чем выше, тем раньше уходит карточка.
+def _found_at(card: tuple) -> float:
+    """Момент находки лота. По нему и идёт очередь: раньше нашли — раньше ушло.
 
-    Первым делом смотрим, насколько продавец не разбирается в подарках: с ним
-    сделка и быстрее, и дешевле, а лента живёт секундами. Дальше — посчитанный
-    по отметкам шанс сделки, и уже потом грубый приоритет.
+    Оценка продавца и шанс сделки на порядок больше не влияют: в ленте важна
+    дата, иначе свежий лот ждёт, пока уйдут накопленные.
     """
     listing = card[0]
-    naive = getattr(listing, "naive", 0) / 100
-    chance = getattr(listing, "sale_chance", None)
-    if chance is None:
-        chance = getattr(listing, "priority", 0.5)
-    # Наивность весит больше: она видна сразу, а шанс сделки — оценка задним числом
-    return naive * 2 + chance
+    return getattr(listing, "seen_at", None) or 0.0
 
 
 class SendQueue:
@@ -60,7 +56,7 @@ class SendQueue:
         """Пачка на отправку: сначала те, кто в сети, внутри — лучшие шансы."""
         portion = []
         for queue in (self.urgent, self.normal):
-            queue.sort(key=_chance, reverse=True)
+            queue.sort(key=_found_at)
             while len(portion) < self.batch and queue:
                 portion.append(queue.pop(0))
         return portion
