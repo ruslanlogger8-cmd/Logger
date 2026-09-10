@@ -25,6 +25,8 @@ PAGE_SIZE = 50
 PROGRESS_EVERY = 50  # через сколько коллекций отчитываться о ходе круга
 COLD_SLICES = 5      # за сколько кругов полностью обходятся «холодные»
 FULL_EVERY = 8       # каждый восьмой круг — полный, остальные по живым
+# Столько тишины — и рамки по продавцу временно раздвигаются, чтобы лента жила
+RELAX_AFTER = 1200
 MIN_FAST = 5         # живых коллекций меньше — быстрый круг смысла не имеет
 RETRY_DELAY = 30     # пауза после сорванного круга, растёт с каждым подряд
 MAX_RETRY_DELAY = 300
@@ -197,6 +199,8 @@ class MarketWatcher:
         self.scorer = Scorer()
         self._failed_rounds = 0  # сорванные круги подряд: пауза растёт от них
         self._round_no = 0       # номер круга: каждый восьмой — полный обход
+        self._last_sent = monotonic()  # когда ушла последняя карточка
+        self._relaxed = False          # рамки раздвинуты из-за тишины
         # Пауза между коллекциями: стартуем с настроенной и правим по флудвейтам
         self._scan_delay = max(0.1, float(config.market_request_delay))
         self._calm = 0           # запросов подряд без флуда
@@ -265,6 +269,22 @@ class MarketWatcher:
                 "Валюта лотов не видна — обнови telethon (pip install -U telethon), "
                 "иначе лоты за TON не отличить от звёздных"
             )
+
+    def _quiet(self) -> bool:
+        """Давно ли ничего не отправляли. Да — рамки по продавцу раздвигаем.
+
+        Поток на маркете неровный: ночью лотов мало, днём много. Жёсткие рамки
+        в тихий час означают пустую ленту, а подписчику нужна не строгость, а
+        находки. Первая же карточка возвращает всё обратно.
+        """
+        quiet = monotonic() - self._last_sent >= RELAX_AFTER
+        if quiet and not self._relaxed:
+            self._relaxed = True
+            logger.info(
+                "Карточек нет %.0f мин — временно смягчил рамки по продавцу",
+                RELAX_AFTER / 60,
+            )
+        return quiet
 
     def _tune_delay(self, spent: float) -> None:
         """Подбираем паузу между коллекциями по времени последнего запроса.
@@ -531,8 +551,10 @@ class MarketWatcher:
             self.storage.save_listing(listing, False)
             return 0
 
+        # Лента молчит слишком долго — судим по продавцу мягче, пока не пойдёт
+        topics = [p.relaxed() for p in candidates] if self._quiet() else candidates
         rejected = {
-            p.name: p.reject_reason(owner, listing.owner_name) for p in candidates
+            p.name: p.reject_reason(owner, listing.owner_name) for p in topics
         }
         candidates = [p for p in candidates if rejected[p.name] is None]
 
@@ -611,6 +633,10 @@ class MarketWatcher:
             f"{floor_ton:.1f}" if floor_ton else "?", listing.naive,
         )
         await self._deliver(listing, owner, floor_ton, profile, price_ton, floor_stars)
+        self._last_sent = monotonic()
+        if self._relaxed:
+            self._relaxed = False
+            logger.info("Лента пошла — вернул обычные рамки по продавцу")
         self.stats.sent += 1
         self.sent_total += 1
         return 1

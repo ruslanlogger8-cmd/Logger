@@ -12,6 +12,10 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+# На сколько раздвигаются рамки, когда лента молчит
+RELAX_GIFTS = 7
+RELAX_LEVEL = 2
+
 
 @dataclass(frozen=True)
 class Profile:
@@ -238,6 +242,23 @@ class Profile:
         from names import is_russian
 
         return is_russian(*cls._person(profile, name_hint))
+
+    def relaxed(self) -> "Profile":
+        """Та же тема, но с раздвинутыми рамками по продавцу.
+
+        Нужна, когда лента молчит: лучше показать чуть более опытного продавца,
+        чем не показать никого. Всё остальное — ник, язык, перекупы, повторы —
+        остаётся как было.
+        """
+        from dataclasses import replace
+
+        gifts_lo, gifts_hi = self.owner_gifts_range
+        level_lo, level_hi = self.owner_level_range
+        return replace(
+            self,
+            owner_gifts_range=(gifts_lo, gifts_hi + RELAX_GIFTS),
+            owner_level_range=(level_lo, level_hi + RELAX_LEVEL),
+        )
 
     def requires_owner(self) -> bool:
         """Тема отбирает по продавцу — значит, без его профиля решать нельзя."""
