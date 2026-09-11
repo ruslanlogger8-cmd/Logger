@@ -212,7 +212,8 @@ def load_config() -> Config:
         ),
         # Кнопка «Занять лот» вместо прямой ссылки
         claim_mode=os.environ.get('CLAIM_MODE', '1') == '1',
-        claim_limit=int(os.environ.get('CLAIM_LIMIT', 3)),
+        # 0 — занимать можно без ограничений; CLAIM_LIMIT=3 вернёт лимит
+        claim_limit=int(os.environ.get('CLAIM_LIMIT', 0)),
         claim_window=int(os.environ.get('CLAIM_WINDOW', 300)),
         sales_mode=os.environ.get('SALES_MODE', '1') == '1',
         sales_bot_token=os.environ.get('SALES_BOT_TOKEN', '').strip(),
