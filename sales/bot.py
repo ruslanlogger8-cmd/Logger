@@ -1601,9 +1601,17 @@ async def admin_stats(callback: CallbackQuery, sales: SalesBot) -> None:
     forever = sum(1 for s in active if s.forever)
     money = ", ".join(f"{value:g} {key}" for key, value in revenue.items()) or "пока нет"
 
+    people = sales.store.users_count()
+    today = sales.store.users_joined(24)
+    week = sales.store.users_joined(24 * 7)
+    live = sales.store.users_active(24)
+
     await _reply(
         callback.message.edit_text, sales,
         f"{badge(sales, 'stats')} <b>Статистика</b>\n\n"
+        f"{badge(sales, 'user')} В боте: <b>{people}</b> чел.\n"
+        f"{badge(sales, 'ok')} Новых: за сутки <b>{today}</b>, за неделю {week}\n"
+        f"{badge(sales, 'clock')} Заходили за сутки: {live}\n\n"
         f"{badge(sales, 'users')} Активных подписок: <b>{len(active)}</b>"
         f" (бессрочных {forever})\n"
         f"{badge(sales, 'money')} Выручка: <b>{money}</b>\n"
@@ -2483,6 +2491,8 @@ async def stats(message: Message, sales: SalesBot) -> None:
     revenue = sales.store.revenue()
     money = ", ".join(f"{value:g} {key}" for key, value in revenue.items()) or "пока нет"
     await message.answer(
+        f"{badge(sales, 'user')} В боте: <b>{sales.store.users_count()}</b> чел."
+        f" (+{sales.store.users_joined(24)} за сутки)\n"
         f"{badge(sales, 'stats')} Активных подписок: <b>{len(active)}</b>\n"
         f"{badge(sales, 'money')} Выручка: <b>{money}</b>",
         parse_mode="HTML",

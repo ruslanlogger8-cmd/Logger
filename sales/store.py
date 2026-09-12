@@ -433,6 +433,29 @@ class SalesStore:
             KnownUser(row["user_id"], row["username"], row["name"]) for row in rows
         ]
 
+    def users_count(self) -> int:
+        """Сколько людей хоть раз открыли бота."""
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM known_users"
+        ).fetchone()
+        return row["n"] if row else 0
+
+    def users_joined(self, hours: int = 24) -> int:
+        """Сколько пришло за последние часы — по первому /start."""
+        cutoff = _iso(_utcnow() - timedelta(hours=hours))
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM known_users WHERE first_seen > ?", (cutoff,)
+        ).fetchone()
+        return row["n"] if row else 0
+
+    def users_active(self, hours: int = 24) -> int:
+        """Сколько заходило в бота за последние часы."""
+        cutoff = _iso(_utcnow() - timedelta(hours=hours))
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM known_users WHERE last_seen > ?", (cutoff,)
+        ).fetchone()
+        return row["n"] if row else 0
+
     def all_user_ids(self) -> list[int]:
         """Все, кто писал боту, — адресаты рассылки. Свежие первыми."""
         rows = self.conn.execute(

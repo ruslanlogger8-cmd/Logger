@@ -277,3 +277,47 @@ class AdDeliveryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UsersCountTest(unittest.TestCase):
+    """Сколько людей в боте: всего, новых и заходивших."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = SalesStore(Path(self.tmp.name) / "sales.db")
+        self.addCleanup(self.store.close)
+
+    def _seen_long_ago(self, user_id: int, days: int) -> None:
+        moment = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        self.store.conn.execute(
+            "UPDATE known_users SET first_seen = ?, last_seen = ? WHERE user_id = ?",
+            (moment, moment, user_id),
+        )
+        self.store.conn.commit()
+
+    def test_empty_bot(self) -> None:
+        self.assertEqual(self.store.users_count(), 0)
+        self.assertEqual(self.store.users_joined(24), 0)
+
+    def test_counts_everyone_who_pressed_start(self) -> None:
+        for user_id in (1, 2, 3):
+            self.store.remember(user_id)
+        self.assertEqual(self.store.users_count(), 3)
+        self.assertEqual(self.store.users_joined(24), 3)
+        self.assertEqual(self.store.users_active(24), 3)
+
+    def test_second_start_does_not_double(self) -> None:
+        self.store.remember(7, "nastya")
+        self.store.remember(7, "nastya_new")
+        self.assertEqual(self.store.users_count(), 1)
+
+    def test_old_users_are_not_new(self) -> None:
+        self.store.remember(1)
+        self.store.remember(2)
+        self._seen_long_ago(1, days=10)
+
+        self.assertEqual(self.store.users_count(), 2, "в боте всё равно двое")
+        self.assertEqual(self.store.users_joined(24), 1, "новый только один")
+        self.assertEqual(self.store.users_joined(24 * 30), 2, "за месяц — оба")
+        self.assertEqual(self.store.users_active(24), 1, "заходил один")
