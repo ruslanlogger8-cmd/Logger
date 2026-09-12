@@ -25,7 +25,9 @@ PAGE_SIZE = 50
 PROGRESS_EVERY = 50  # через сколько коллекций отчитываться о ходе круга
 COLD_SLICES = 5      # за сколько кругов полностью обходятся «холодные»
 FULL_EVERY = 8       # каждый восьмой круг — полный, остальные по живым
-GIFT_REPEAT = 24     # столько часов один и тот же подарок в тему не повторяется
+# Столько часов один и тот же подарок в тему не повторяется. Сутки оказались
+# перебором: ходовых подарков на маркете десяток, и лента почти вставала
+GIFT_REPEAT = 3
 # Столько обрывов подряд — и круг прерываем: дальше идти бессмысленно, связь
 # сначала надо вернуть, а сто строк «disconnected» в логе ничему не помогают
 BROKEN_LIMIT = 3
@@ -61,6 +63,7 @@ class ScanStats:
     floor: int = 0
     owner: int = 0
     no_username: int = 0
+    repeats: int = 0
     retry: int = 0
     sent: int = 0
     # На каком именно фильтре по продавцу лот умер: «не в сети» — 40 и так далее
@@ -81,6 +84,7 @@ class ScanStats:
             f"лотов {self.seen}, уже знаем {self.known}, за TON {self.ton}, "
             f"мимо фильтров {self.filtered}, по флору {self.floor}, "
             f"по продавцу {self.owner}, без ника {self.no_username}, "
+            f"повторы {self.repeats}, "
             f"отложено {self.retry}, отправлено {self.sent}"
         )
         reasons = self.reasons_line()
@@ -583,6 +587,7 @@ class MarketWatcher:
         if seen_lots and candidates:
             fresh = [p for p in candidates if not p.new_seller]
             if not fresh:
+                self.stats.repeats += 1
                 self.stats.drop("уже показывали этого продавца")
             candidates = fresh
 
@@ -590,6 +595,7 @@ class MarketWatcher:
         if candidates and self.storage.gift_shown_recently(listing.title, GIFT_REPEAT):
             fresh = [p for p in candidates if not p.unique_gift]
             if not fresh:
+                self.stats.repeats += 1
                 self.stats.drop("такой подарок уже показывали")
             candidates = fresh
 
