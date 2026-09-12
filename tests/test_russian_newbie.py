@@ -188,12 +188,58 @@ class RepoConfigTest(unittest.TestCase):
             self.assertTrue(topic.free_messages, topic.name)
             self.assertTrue(topic.no_traders, topic.name)
             self.assertTrue(topic.first_sale, topic.name)
-            # Язык продавца и повторные показы поток не режут
+            # Язык продавца поток не режет, а повторы режутся: один продавец
+            # и один и тот же подарок приходят по разу
             self.assertFalse(topic.russian_only, topic.name)
-            self.assertFalse(topic.new_seller, topic.name)
+            self.assertTrue(topic.new_seller, topic.name)
+            self.assertTrue(topic.unique_gift, topic.name)
             self.assertEqual(topic.owner_gifts_range, (1, 3), topic.name)
             self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SameGiftTest(unittest.TestCase):
+    """Один и тот же подарок за сутки в тему не повторяется."""
+
+    def setUp(self) -> None:
+        import tempfile
+
+        from storage import Storage
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.storage = Storage(Path(self.tmp.name) / "gifts.db")
+        self.addCleanup(self.storage.close)
+
+    def _remember(self, slug: str, title: str, when: str | None = None) -> None:
+        from datetime import datetime, timezone
+
+        self.storage.conn.execute(
+            "INSERT INTO lot_signals(slug, title, created_at) VALUES (?,?,?)",
+            (slug, title, when or datetime.now(timezone.utc).isoformat(timespec="seconds")),
+        )
+        self.storage.conn.commit()
+
+    def test_fresh_title_is_blocked(self) -> None:
+        self._remember("PetSnake-1", "Pet Snake")
+        self.assertTrue(self.storage.gift_shown_recently("Pet Snake"))
+        self.assertTrue(self.storage.gift_shown_recently("pet snake"), "регистр не важен")
+
+    def test_another_gift_passes(self) -> None:
+        self._remember("PetSnake-1", "Pet Snake")
+        self.assertFalse(self.storage.gift_shown_recently("Cookie Heart"))
+
+    def test_old_one_stops_blocking(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        long_ago = (
+            datetime.now(timezone.utc) - timedelta(hours=30)
+        ).isoformat(timespec="seconds")
+        self._remember("PetSnake-1", "Pet Snake", long_ago)
+        self.assertFalse(self.storage.gift_shown_recently("Pet Snake", hours=24))
+
+    def test_empty_title_is_not_a_repeat(self) -> None:
+        self.assertFalse(self.storage.gift_shown_recently(""))

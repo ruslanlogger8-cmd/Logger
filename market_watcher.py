@@ -25,6 +25,7 @@ PAGE_SIZE = 50
 PROGRESS_EVERY = 50  # через сколько коллекций отчитываться о ходе круга
 COLD_SLICES = 5      # за сколько кругов полностью обходятся «холодные»
 FULL_EVERY = 8       # каждый восьмой круг — полный, остальные по живым
+GIFT_REPEAT = 24     # столько часов один и тот же подарок в тему не повторяется
 MIN_FAST = 5         # живых коллекций меньше — быстрый круг смысла не имеет
 RETRY_DELAY = 30     # пауза после сорванного круга, растёт с каждым подряд
 MAX_RETRY_DELAY = 300
@@ -550,6 +551,13 @@ class MarketWatcher:
             fresh = [p for p in candidates if not p.new_seller]
             if not fresh:
                 self.stats.drop("уже показывали этого продавца")
+            candidates = fresh
+
+        # Тот же подарок в ленте — это спам: слаги разные, а на вид одно и то же
+        if candidates and self.storage.gift_shown_recently(listing.title, GIFT_REPEAT):
+            fresh = [p for p in candidates if not p.unique_gift]
+            if not fresh:
+                self.stats.drop("такой подарок уже показывали")
             candidates = fresh
 
         # Насколько продавец не разбирается в подарках. Темы с порогом берут

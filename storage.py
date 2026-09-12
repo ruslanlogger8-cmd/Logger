@@ -317,6 +317,25 @@ class Storage:
         )
         self.conn.commit()
 
+    def gift_shown_recently(self, title: str, hours: int = 24) -> bool:
+        """Уходила ли карточка такого же подарка за последние часы.
+
+        Слаг у каждого экземпляра свой, но человеку в ленте десять одинаковых
+        «Pet Snake» подряд выглядят как спам — поэтому смотрим на название.
+        """
+        title = (title or "").strip().lower()
+        if not title:
+            return False
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(hours=hours)
+        ).isoformat(timespec="seconds")
+        row = self.conn.execute(
+            "SELECT 1 FROM lot_signals WHERE lower(title) = ? AND created_at > ?"
+            " LIMIT 1",
+            (title, cutoff),
+        ).fetchone()
+        return row is not None
+
     def seller_seen_by_name(self, username: str) -> int:
         """Сколько лотов этого ника уже показывали.
 

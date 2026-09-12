@@ -19,7 +19,9 @@
     "owner_gifts": [
       1,
       3
-    ]
+    ],
+    "new_seller": true,
+    "unique_gift": true
   },
   {
     "name": "1 – 5 TON",
@@ -43,7 +45,9 @@
       1,
       5
     ],
-    "vip_free": true
+    "vip_free": true,
+    "new_seller": true,
+    "unique_gift": true
   },
   {
     "name": "5 – 10 TON",
@@ -67,7 +71,9 @@
       5,
       10
     ],
-    "vip_free": true
+    "vip_free": true,
+    "new_seller": true,
+    "unique_gift": true
   },
   {
     "name": "10 – 20 TON",
@@ -90,6 +96,8 @@
     "value_ton": [
       10,
       20
-    ]
+    ],
+    "new_seller": true,
+    "unique_gift": true
   }
 ]

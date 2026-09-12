@@ -43,6 +43,7 @@ class Profile:
     russian_only: bool = False    # русскоязычный продавец
     first_sale: bool = False      # у продавца это единственный лот на маркете
     new_seller: bool = False      # логгер этого продавца ещё ни разу не показывал
+    unique_gift: bool = False     # такой же подарок за сутки в тему не повторяется
     # Оценка «не в теме» (naive.py) не ниже этой: 0 — порога нет, 45 — новичок,
     # 70 — человек, который явно не понимает, что продаёт
     min_naive: int = 0
@@ -316,6 +317,7 @@ def profile_from_dict(data: dict, index: int) -> Profile:
         has_photo=bool(data.get("has_photo", False)),
         max_value_ratio=float(data.get("max_value_ratio", 0) or 0),
         new_seller=bool(data.get("new_seller", False)),
+        unique_gift=bool(data.get("unique_gift", False)),
         min_naive=int(data.get("min_naive", 0) or 0),
         new_account=bool(data.get("new_account", False)),
         free_messages=bool(data.get("free_messages", False)),
