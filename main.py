@@ -447,7 +447,13 @@ async def _connect_userbot(userbot) -> str | None:
         return f"{name}: {exc}"
 
     if not await userbot.is_user_authorized():
-        return "не авторизован — получи SESSION_STRING через make_session.py"
+        # Строка сессии привязана к api_id: сделал её с одними ключами, а
+        # запустил с другими — и вот такое «не авторизован» на живой сессии
+        return (
+            "не авторизован. Проверь, что API_ID и API_HASH те же, с которыми "
+            "получена SESSION_STRING, и что строка вставлена целиком (она "
+            "длинная, около 350 символов). Иначе сделай новую"
+        )
     return None
 
 
