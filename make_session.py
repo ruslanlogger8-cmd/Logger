@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from getpass import getpass
 
 from dotenv import load_dotenv
 from telethon import TelegramClient
@@ -21,7 +22,7 @@ load_dotenv()
 
 HINT = """
 Как это работает:
-  1. Вводишь номер с плюсом и кодом страны: +79991234567
+  1. Спросит НОМЕР ТЕЛЕФОНА — не юзернейм. С плюсом: +79991234567
   2. Telegram шлёт код в приложение — ищи чат «Telegram» на телефоне
      или в десктопе, где уже вошёл. SMS приходит редко, только если
      Telegram нигде не открыт.
@@ -42,9 +43,15 @@ async def main() -> None:
 
     print(HINT)
     try:
-        async with TelegramClient(
-            StringSession(), int(api_id), api_hash
-        ) as client:
+        client = TelegramClient(StringSession(), int(api_id), api_hash)
+        # Свои подсказки вместо английских: «phone (or bot token)» пугает и
+        # люди вводят туда юзернейм, а нужен номер телефона
+        async with client:
+            await client.start(
+                phone=lambda: input("Номер телефона с плюсом (+79991234567): "),
+                code_callback=lambda: input("Код из чата «Telegram» (без пробелов): "),
+                password=lambda: getpass("Облачный пароль (если включён): "),
+            )
             me = await client.get_me()
             print(f"\nВошёл как @{me.username or me.id}\n")
             print("SESSION_STRING (вставь в переменные окружения, никому не показывай):\n")
