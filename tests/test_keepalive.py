@@ -64,6 +64,8 @@ def run(userbot, notifier) -> None:
 
 
 class self_suppress:
+    """Сценарий кончился — это CancelledError, и он не ошибка теста."""
+
     def __enter__(self):
         return self
 
@@ -97,14 +99,16 @@ class KeepaliveTest(unittest.TestCase):
         run(userbot, FakeNotifier())
         self.assertEqual(userbot.connects, 1, "подняли связь сами")
 
-    def test_revoked_session_is_reported_once(self) -> None:
-        userbot = FakeUserbot(
-            [AuthKeyDuplicatedError("dup"), AuthKeyDuplicatedError("dup")]
-        )
+    def test_revoked_session_restarts_the_logger(self) -> None:
+        """Отозванную сессию не оживить: выходим, чтобы взять запасную строку."""
+        userbot = FakeUserbot([AuthKeyDuplicatedError("dup")])
         notifier = FakeNotifier()
-        run(userbot, notifier)
 
-        self.assertEqual(len(notifier.texts), 1, "тревога одна, а не на каждый круг")
+        with mock.patch.object(main, "KEEPALIVE_INTERVAL", 0):
+            with self.assertRaises(SystemExit):
+                asyncio.run(main._keepalive(userbot, notifier, FakeEmoji()))
+
+        self.assertEqual(len(notifier.texts), 1, "предупреждение одно")
         self.assertIn("SESSION_STRING", notifier.texts[0])
 
     def test_network_hiccup_is_not_reported(self) -> None:

@@ -406,7 +406,7 @@ async def _keepalive(userbot, notifier, emoji) -> None:
             if told:  # связь вернулась — снимаем тревогу
                 told = False
                 logger.info("Userbot снова на связи")
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, SystemExit):
             raise
         except Exception as exc:
             name = type(exc).__name__
@@ -418,12 +418,17 @@ async def _keepalive(userbot, notifier, emoji) -> None:
                 "AuthKeyDuplicatedError", "AuthKeyUnregisteredError",
                 "SessionRevokedError", "UserDeactivatedError",
             }:
-                # Такое само не чинится: нужна новая строка сессии
+                # Эту сессию уже не оживить. Но в SESSION_STRING можно держать
+                # несколько строк через запятую — перезапуск возьмёт следующую
+                # живую. Хостинг поднимает процесс сам, поэтому просто выходим
                 await notifier.send_text(
                     f"{emoji.render('warn')} Сессия userbot отозвана "
-                    f"({name}). Логгер работает вслепую, пока не вставишь "
-                    "новую SESSION_STRING."
+                    f"({name}).\n\n"
+                    "Перезапускаюсь: если в SESSION_STRING есть запасная "
+                    "строка, продолжу на ней. Иначе вставь новую."
                 )
+                logger.error("Сессия отозвана (%s), перезапускаюсь", name)
+                raise SystemExit(1)
 
 
 async def _connect_userbot(userbot) -> str | None:
