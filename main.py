@@ -177,6 +177,8 @@ async def run() -> None:
             owner_checker = None
 
         tasks = []
+        if userbot is not None:
+            tasks.append(_keepalive(userbot, notifier, emoji))
         if config.upgrades_mode:
             tasks.append(
                 GiftWatcher(
@@ -334,6 +336,23 @@ def _style_state() -> str:
     return "нет — Telegram не принял"
 
 
+# Как клиент держится за связь. По умолчанию telethon сдаётся после пяти
+# неудачных попыток и молча умирает — на хостинге сеть моргает чаще, и логгер
+# из-за этого «терял сессию». Здесь он ждёт столько, сколько нужно.
+CLIENT_SETTINGS = {
+    "connection_retries": None,   # без предела: сеть вернётся — вернёмся и мы
+    "retry_delay": 5,
+    "request_retries": 10,
+    "timeout": 30,
+    "auto_reconnect": True,
+    # Подпись устройства: со случайной Telegram охотнее считает вход
+    # подозрительным и рвёт сессию
+    "device_model": "Logger",
+    "system_version": "Linux",
+    "app_version": "1.0",
+}
+
+
 async def _open_userbot(config, TelegramClient):
     """Перебираем сессии из SESSION_STRING и берём первую живую.
 
@@ -350,7 +369,9 @@ async def _open_userbot(config, TelegramClient):
 
     last_problem = "нет сессий"
     for index, session in enumerate(sessions, 1):
-        userbot = TelegramClient(session, config.api_id, config.api_hash)
+        userbot = TelegramClient(
+            session, config.api_id, config.api_hash, **CLIENT_SETTINGS
+        )
         problem = await _connect_userbot(userbot)
         if problem is None:
             if index > 1:
@@ -362,6 +383,47 @@ async def _open_userbot(config, TelegramClient):
         await userbot.disconnect()
 
     return None, last_problem
+
+
+KEEPALIVE_INTERVAL = 240  # раз в четыре минуты дёргаем связь, чтобы не засыпала
+
+
+async def _keepalive(userbot, notifier, emoji) -> None:
+    """Держим userbot на связи и чиним обрывы, не дожидаясь следующего круга.
+
+    Молчащее соединение Telegram закрывает сам, а обход маркета в тихий час
+    может не сделать ни одного запроса. Поэтому раз в несколько минут спрашиваем
+    у него, кто мы: дёшево и возвращает связь.
+    """
+    told = False
+    while True:
+        await asyncio.sleep(KEEPALIVE_INTERVAL)
+        try:
+            if not userbot.is_connected():
+                logger.warning("Userbot отключился, переподключаюсь")
+                await userbot.connect()
+            await userbot.get_me()
+            if told:  # связь вернулась — снимаем тревогу
+                told = False
+                logger.info("Userbot снова на связи")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            name = type(exc).__name__
+            logger.warning("Userbot не отвечает (%s: %s)", name, exc)
+            if told:
+                continue
+            told = True
+            if name in {
+                "AuthKeyDuplicatedError", "AuthKeyUnregisteredError",
+                "SessionRevokedError", "UserDeactivatedError",
+            }:
+                # Такое само не чинится: нужна новая строка сессии
+                await notifier.send_text(
+                    f"{emoji.render('warn')} Сессия userbot отозвана "
+                    f"({name}). Логгер работает вслепую, пока не вставишь "
+                    "новую SESSION_STRING."
+                )
 
 
 async def _connect_userbot(userbot) -> str | None:
