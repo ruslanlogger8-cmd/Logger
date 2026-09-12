@@ -26,6 +26,9 @@ PROGRESS_EVERY = 50  # через сколько коллекций отчиты
 COLD_SLICES = 5      # за сколько кругов полностью обходятся «холодные»
 FULL_EVERY = 8       # каждый восьмой круг — полный, остальные по живым
 GIFT_REPEAT = 24     # столько часов один и тот же подарок в тему не повторяется
+# Столько обрывов подряд — и круг прерываем: дальше идти бессмысленно, связь
+# сначала надо вернуть, а сто строк «disconnected» в логе ничему не помогают
+BROKEN_LIMIT = 3
 MIN_FAST = 5         # живых коллекций меньше — быстрый круг смысла не имеет
 RETRY_DELAY = 30     # пауза после сорванного круга, растёт с каждым подряд
 MAX_RETRY_DELAY = 300
@@ -233,6 +236,22 @@ class MarketWatcher:
             self._failed_rounds = 0
             await asyncio.sleep(self.config.market_interval)
 
+    async def _ensure_connected(self) -> bool:
+        """Поднимаем связь, если она упала. False — не вышло."""
+        if self.client is None:
+            return False
+        try:
+            if self.client.is_connected():
+                return True
+            logger.warning("Связь с Telegram потеряна, поднимаю заново")
+            await self.client.connect()
+            return bool(self.client.is_connected())
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Переподключиться не вышло: %s", exc)
+            return False
+
     async def _round(self) -> None:
         """Один обход маркета: коллекция за коллекцией."""
         self.stats = ScanStats()
@@ -242,14 +261,28 @@ class MarketWatcher:
 
         order = self._scan_order()
         self._floods = 0
+        broken = 0
+        if not await self._ensure_connected():
+            raise RuntimeError("нет связи с Telegram")
+
         for index, gift_id in enumerate(order, 1):
             try:
                 await self._scan(gift_id)
+                broken = 0
             except asyncio.CancelledError:
                 raise
             except RPCError as exc:
                 logger.warning("Маркет %s: %s", gift_id, exc)
             except Exception as exc:  # обрыв связи на одной коллекции — не конец круга
+                if "disconnected" in str(exc).lower():
+                    # Клиент отвалился: без связи остальные коллекции дадут
+                    # ту же ошибку, поэтому чиним сразу, а не через сто строк
+                    broken += 1
+                    if not await self._ensure_connected() or broken >= BROKEN_LIMIT:
+                        raise RuntimeError(
+                            f"связь рвётся ({broken} раза подряд)"
+                        ) from exc
+                    continue
                 logger.warning("Маркет %s сорвался: %s", gift_id, exc)
             # Круг идёт минутами — показываем, что обход не завис
             if index % PROGRESS_EVERY == 0:

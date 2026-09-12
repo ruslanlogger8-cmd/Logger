@@ -169,3 +169,61 @@ class ScanOrderTest(unittest.TestCase):
     def test_too_few_live_ones_means_a_full_round(self) -> None:
         watcher = self._watcher(active={3, 7})
         self.assertGreater(len(watcher._scan_order()), 2)
+
+
+class DisconnectTest(unittest.TestCase):
+    """Оборвалась связь — поднимаем её, а не долбим все коллекции подряд."""
+
+    def _watcher(self, client):
+        watcher = object.__new__(MarketWatcher)
+        watcher.client = client
+        return watcher
+
+    def test_connected_client_is_left_alone(self) -> None:
+        client = SimpleNamespace(is_connected=lambda: True)
+        watcher = self._watcher(client)
+        self.assertTrue(asyncio.run(watcher._ensure_connected()))
+
+    def test_dropped_link_is_raised_back(self) -> None:
+        state = {"up": False}
+
+        async def connect():
+            state["up"] = True
+
+        client = SimpleNamespace(
+            is_connected=lambda: state["up"], connect=connect
+        )
+        watcher = self._watcher(client)
+
+        self.assertTrue(asyncio.run(watcher._ensure_connected()))
+        self.assertTrue(state["up"], "связь подняли")
+
+    def test_hopeless_link_returns_false(self) -> None:
+        async def connect():
+            raise ConnectionError("сеть недоступна")
+
+        client = SimpleNamespace(is_connected=lambda: False, connect=connect)
+        self.assertFalse(asyncio.run(self._watcher(client)._ensure_connected()))
+
+    def test_no_client_no_connection(self) -> None:
+        self.assertFalse(asyncio.run(self._watcher(None)._ensure_connected()))
+
+    def test_round_stops_without_a_link(self) -> None:
+        """Круг не начинается вслепую: внешний цикл подождёт и повторит."""
+        async def connect():
+            raise ConnectionError("сеть недоступна")
+
+        watcher = object.__new__(MarketWatcher)
+        watcher.client = SimpleNamespace(is_connected=lambda: False, connect=connect)
+        watcher.stats = None
+        watcher.config = SimpleNamespace(
+            owner_lookup_limit=10, market_request_delay=0.1
+        )
+        watcher._lots_by_owner = {}
+        watcher._reload_scorer = lambda: None
+        watcher._scan_order = lambda: [1, 2, 3]
+        watcher._scan_delay = 0.1
+        watcher._floods = 0
+
+        with self.assertRaises(RuntimeError):
+            asyncio.run(watcher._round())
