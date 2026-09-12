@@ -79,10 +79,11 @@ class SettingsTest(unittest.TestCase):
         self.assertTrue(main.CLIENT_SETTINGS["auto_reconnect"])
         self.assertGreaterEqual(main.CLIENT_SETTINGS["request_retries"], 5)
 
-    def test_device_is_named(self) -> None:
-        """Случайная подпись устройства — повод для Telegram оборвать сессию."""
-        self.assertTrue(main.CLIENT_SETTINGS["device_model"])
-        self.assertTrue(main.CLIENT_SETTINGS["app_version"])
+    def test_device_signature_is_left_alone(self) -> None:
+        """Подпись задана при логине. Менять её — это вход с нового устройства,
+        и Telegram за такое обрывает ключ."""
+        for field in ("device_model", "system_version", "app_version"):
+            self.assertNotIn(field, main.CLIENT_SETTINGS)
 
 
 class KeepaliveTest(unittest.TestCase):
@@ -94,10 +95,13 @@ class KeepaliveTest(unittest.TestCase):
         self.assertEqual(userbot.pings, 3, "два успешных и третий — конец сценария")
         self.assertEqual(notifier.texts, [], "молчим, пока всё хорошо")
 
-    def test_reconnects_when_the_link_dropped(self) -> None:
+    def test_never_connects_by_hand(self) -> None:
+        """Связь поднимает telethon. Свой connect() поверх его реконнекта —
+        второе соединение с тем же ключом, за это ключ и отзывают."""
         userbot = FakeUserbot([None], connected=False)
         run(userbot, FakeNotifier())
-        self.assertEqual(userbot.connects, 1, "подняли связь сами")
+        self.assertEqual(userbot.connects, 0)
+        self.assertGreater(userbot.pings, 0, "но связь всё равно дёргаем")
 
     def test_revoked_session_restarts_the_logger(self) -> None:
         """Отозванную сессию не оживить: выходим, чтобы взять запасную строку."""

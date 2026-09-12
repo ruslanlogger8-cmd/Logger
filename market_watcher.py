@@ -237,20 +237,19 @@ class MarketWatcher:
             await asyncio.sleep(self.config.market_interval)
 
     async def _ensure_connected(self) -> bool:
-        """Поднимаем связь, если она упала. False — не вышло."""
+        """Есть ли связь прямо сейчас.
+
+        Поднимает её сам telethon: он умеет переподключаться и делает это
+        аккуратно. Свой connect() поверх его реконнекта создаёт второе
+        соединение с тем же ключом, и Telegram за это ключ отзывает — так что
+        здесь только смотрим и ждём.
+        """
         if self.client is None:
             return False
-        try:
-            if self.client.is_connected():
-                return True
-            logger.warning("Связь с Telegram потеряна, поднимаю заново")
-            await self.client.connect()
-            return bool(self.client.is_connected())
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.warning("Переподключиться не вышло: %s", exc)
-            return False
+        if self.client.is_connected():
+            return True
+        logger.warning("Связь с Telegram потеряна, жду, пока telethon поднимет")
+        return False
 
     async def _round(self) -> None:
         """Один обход маркета: коллекция за коллекцией."""
@@ -275,12 +274,13 @@ class MarketWatcher:
                 logger.warning("Маркет %s: %s", gift_id, exc)
             except Exception as exc:  # обрыв связи на одной коллекции — не конец круга
                 if "disconnected" in str(exc).lower():
-                    # Клиент отвалился: без связи остальные коллекции дадут
-                    # ту же ошибку, поэтому чиним сразу, а не через сто строк
+                    # Клиент отвалился: без связи остальные коллекции дадут ту
+                    # же ошибку. Прерываем круг — внешний цикл подождёт, а
+                    # telethon за это время поднимет соединение сам
                     broken += 1
-                    if not await self._ensure_connected() or broken >= BROKEN_LIMIT:
+                    if broken >= BROKEN_LIMIT or not await self._ensure_connected():
                         raise RuntimeError(
-                            f"связь рвётся ({broken} раза подряд)"
+                            f"связь потеряна ({broken} подряд), жду восстановления"
                         ) from exc
                     continue
                 logger.warning("Маркет %s сорвался: %s", gift_id, exc)

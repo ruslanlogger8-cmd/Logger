@@ -184,37 +184,27 @@ class DisconnectTest(unittest.TestCase):
         watcher = self._watcher(client)
         self.assertTrue(asyncio.run(watcher._ensure_connected()))
 
-    def test_dropped_link_is_raised_back(self) -> None:
-        state = {"up": False}
+    def test_dropped_link_is_reported_not_repaired(self) -> None:
+        """Своими руками не подключаемся: telethon сделает это аккуратнее, а
+        второй connect() поверх его реконнекта отзывает ключ сессии."""
+        connects = []
 
         async def connect():
-            state["up"] = True
-
-        client = SimpleNamespace(
-            is_connected=lambda: state["up"], connect=connect
-        )
-        watcher = self._watcher(client)
-
-        self.assertTrue(asyncio.run(watcher._ensure_connected()))
-        self.assertTrue(state["up"], "связь подняли")
-
-    def test_hopeless_link_returns_false(self) -> None:
-        async def connect():
-            raise ConnectionError("сеть недоступна")
+            connects.append(1)
 
         client = SimpleNamespace(is_connected=lambda: False, connect=connect)
-        self.assertFalse(asyncio.run(self._watcher(client)._ensure_connected()))
+        watcher = self._watcher(client)
+
+        self.assertFalse(asyncio.run(watcher._ensure_connected()))
+        self.assertEqual(connects, [], "connect() руками не звали")
 
     def test_no_client_no_connection(self) -> None:
         self.assertFalse(asyncio.run(self._watcher(None)._ensure_connected()))
 
     def test_round_stops_without_a_link(self) -> None:
         """Круг не начинается вслепую: внешний цикл подождёт и повторит."""
-        async def connect():
-            raise ConnectionError("сеть недоступна")
-
         watcher = object.__new__(MarketWatcher)
-        watcher.client = SimpleNamespace(is_connected=lambda: False, connect=connect)
+        watcher.client = SimpleNamespace(is_connected=lambda: False)
         watcher.stats = None
         watcher.config = SimpleNamespace(
             owner_lookup_limit=10, market_request_delay=0.1
