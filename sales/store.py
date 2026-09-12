@@ -56,6 +56,21 @@ CREATE TABLE IF NOT EXISTS pitch_text (
     updated_at TEXT NOT NULL
 );
 
+-- Вход за задание: человек разместил рекламу бота и прислал пруфы
+CREATE TABLE IF NOT EXISTS tasks (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL,
+    username    TEXT NOT NULL DEFAULT '',
+    tier        TEXT NOT NULL,
+    proof       TEXT NOT NULL DEFAULT '',   -- ссылки и подпись
+    photo_id    TEXT NOT NULL DEFAULT '',   -- file_id скриншота
+    status      TEXT NOT NULL DEFAULT 'review',  -- review | done | declined
+    created_at  TEXT NOT NULL,
+    decided_at  TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, created_at);
+
 -- Реклама в боте: оплаченное размещение ждёт текста, потом модерации
 CREATE TABLE IF NOT EXISTS ads (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -108,6 +123,24 @@ class Subscription:
         if seconds >= 86400:
             return f"{-(-seconds // 86400):.0f} дн."
         return f"{-(-seconds // 3600):.0f} ч."
+
+
+@dataclass(frozen=True)
+class Task:
+    """Заявка на вход за задание."""
+
+    id: int
+    user_id: int
+    username: str
+    tier: str
+    proof: str
+    photo_id: str
+    status: str
+    created_at: datetime
+
+    @property
+    def mention(self) -> str:
+        return f"@{self.username}" if self.username else str(self.user_id)
 
 
 @dataclass(frozen=True)
@@ -463,6 +496,61 @@ class SalesStore:
         ).fetchall()
         return [row["user_id"] for row in rows]
 
+    # --- вход за задание ---
+
+    def create_task(
+        self, user_id: int, tier: str, proof: str, photo_id: str = "",
+        username: str = "",
+    ) -> Task:
+        now = _utcnow()
+        cursor = self.conn.execute(
+            "INSERT INTO tasks(user_id, username, tier, proof, photo_id, status,"
+            " created_at) VALUES (?,?,?,?,?,'review',?)",
+            (user_id, username or "", tier, proof, photo_id, _iso(now)),
+        )
+        self.conn.commit()
+        return Task(
+            cursor.lastrowid, user_id, username or "", tier, proof, photo_id,
+            "review", now,
+        )
+
+    def task(self, task_id: int) -> Task | None:
+        row = self.conn.execute(
+            "SELECT * FROM tasks WHERE id = ?", (task_id,)
+        ).fetchone()
+        return _to_task(row) if row else None
+
+    def tasks(self, status: str = "review", limit: int = 20) -> list[Task]:
+        rows = self.conn.execute(
+            "SELECT * FROM tasks WHERE status = ? ORDER BY created_at LIMIT ?",
+            (status, limit),
+        ).fetchall()
+        return [_to_task(row) for row in rows]
+
+    def set_task_status(self, task_id: int, status: str) -> bool:
+        cursor = self.conn.execute(
+            "UPDATE tasks SET status = ?, decided_at = ?"
+            " WHERE id = ? AND status = 'review'",
+            (status, _iso(_utcnow()), task_id),
+        )
+        self.conn.commit()
+        return cursor.rowcount > 0
+
+    def tasks_count(self) -> dict[str, int]:
+        rows = self.conn.execute(
+            "SELECT status, COUNT(*) AS n FROM tasks GROUP BY status"
+        ).fetchall()
+        return {row["status"]: row["n"] for row in rows}
+
+    def task_waiting(self, user_id: int) -> Task | None:
+        """Его заявка уже на проверке — вторую слать незачем."""
+        row = self.conn.execute(
+            "SELECT * FROM tasks WHERE user_id = ? AND status = 'review'"
+            " ORDER BY created_at LIMIT 1",
+            (user_id,),
+        ).fetchone()
+        return _to_task(row) if row else None
+
     # --- реклама ---
 
     def create_ad(self, user_id: int, plan: str, method: str, username: str = "") -> Ad:
@@ -736,6 +824,19 @@ def _to_vip(row: sqlite3.Row) -> Vip:
         username=row["username"],
         source=row["source"],
         expires_at=_parse(row["expires_at"]),
+    )
+
+
+def _to_task(row: sqlite3.Row) -> Task:
+    return Task(
+        id=row["id"],
+        user_id=row["user_id"],
+        username=row["username"],
+        tier=row["tier"],
+        proof=row["proof"],
+        photo_id=row["photo_id"],
+        status=row["status"],
+        created_at=_parse(row["created_at"]),
     )
 
 

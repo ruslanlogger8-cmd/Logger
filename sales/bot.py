@@ -47,6 +47,8 @@ class SalesBot:
         self.awaiting_days: set[int] = set()  # кто вводит свой срок
         self.awaiting_text: set[int] = set()  # кто меняет текст продавцу
         self.awaiting_ad: set[int] = set()    # кто прислал оплату и пишет рекламу
+        # Кто выполняет задание: id -> выбранный уровень (task:week и прочие)
+        self.awaiting_task: dict[int, str] = {}
         # Админ набирает рассылку: id админа -> текст, ждущий подтверждения
         self.pending_cast: dict[int, str] = {}
         # Админ набирает пост в группу: id админа -> текст
@@ -605,6 +607,7 @@ def tariffs_keyboard(tariffs: list[Tariff], sales: "SalesBot" = None) -> dict:
     rows.append([_button(sales, "clock", "Свой срок", callback_data="custom")])
     rows.append([_button(sales, "taken", "VIP-место", callback_data="vip")])
     rows.append([_button(sales, "note", "Мой текст", callback_data="text")])
+    rows.append([_button(sales, "grant", "Вход за задание", callback_data="task")])
     rows.append([_button(sales, "messages", "Реклама в боте", callback_data="ads")])
     return {"inline_keyboard": rows}
 
@@ -621,7 +624,10 @@ def menu_keyboard(sales: "SalesBot") -> dict:
             _button(sales, "note", "Мой текст", callback_data="text"),
             _button(sales, "gift", "Мои лоты", callback_data="my"),
         ],
-        [_button(sales, "messages", "Реклама в боте", callback_data="ads")],
+        [
+            _button(sales, "grant", "Вход за задание", callback_data="task"),
+            _button(sales, "messages", "Реклама", callback_data="ads"),
+        ],
     ]}
 
 
@@ -958,6 +964,161 @@ async def pay_ton(callback: CallbackQuery, sales: SalesBot) -> None:
         parse_mode="HTML",
     )
     await callback.answer()
+
+
+# --- вход за задание ---
+
+
+def task_pitch(sales: "SalesBot") -> str:
+    """Что нужно сделать и что за это будет."""
+    from sales.tasks import AD_TEXT, TIERS
+
+    lines = [
+        f"{badge(sales, 'grant')} <b>Вход за задание</b>\n",
+        f"{badge(sales, 'note')} Разошли этот текст по чатам:\n",
+        f"<pre>{html.escape(AD_TEXT)}</pre>",
+        f"\n{badge(sales, 'price')} Что получишь:",
+    ]
+    for tier in TIERS:
+        lines.append(f"{badge(sales, 'star')} {tier.name} — доступ на {tier.term}")
+    lines.append(
+        f"\n{badge(sales, 'info')} Разослал — жми свой вариант и пришли "
+        "скриншот и ссылки на сообщения. Проверю и выдам доступ."
+    )
+    return "\n".join(lines)
+
+
+def task_keyboard(sales: "SalesBot") -> dict:
+    from sales.tasks import TIERS
+
+    rows = [
+        [_button(sales, "star", f"{tier.name} — доступ на {tier.term}",
+                 callback_data=f"taskgo:{tier.id}")]
+        for tier in TIERS
+    ]
+    rows.append([_button(sales, "back", "Назад", callback_data="menu")])
+    return {"inline_keyboard": rows}
+
+
+@router.callback_query(F.data == "task")
+async def task_menu(callback: CallbackQuery, sales: SalesBot) -> None:
+    await _reply(
+        callback.message.edit_text, sales, task_pitch(sales), task_keyboard(sales)
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("taskgo:"))
+async def task_start(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Уровень выбран — ждём пруфы."""
+    from sales.tasks import MAX_PROOF_LEN, tier_by_id
+
+    tier = tier_by_id(callback.data.split(":", 1)[1])
+    if tier is None:
+        await callback.answer("Такого задания нет", show_alert=True)
+        return
+
+    waiting = sales.store.task_waiting(callback.from_user.id)
+    if waiting is not None:
+        await callback.answer(
+            f"Заявка #{waiting.id} уже на проверке — дождись ответа",
+            show_alert=True,
+        )
+        return
+
+    sales.awaiting_task[callback.from_user.id] = tier.id
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'grant')} <b>{html.escape(tier.name)}</b>: "
+        f"доступ на {tier.term}\n\n"
+        f"{badge(sales, 'note')} Пришли <b>одним сообщением</b>: скриншот "
+        "размещения, а в подписи — ссылки на сообщения в чатах.\n"
+        f"{badge(sales, 'info')} Можно и без фото, одними ссылками "
+        f"(до {MAX_PROOF_LEN} символов).",
+        {"inline_keyboard": [[
+            _button(sales, "back", "Отмена", callback_data="task")
+        ]]},
+    )
+    await callback.answer()
+
+
+def task_review_keyboard(sales: "SalesBot", task_id: int) -> dict:
+    return {"inline_keyboard": [[
+        _button(sales, "ok", "Выдать доступ", callback_data=f"a:taskok:{task_id}"),
+        _button(sales, "revoke", "Отклонить", callback_data=f"a:taskno:{task_id}"),
+    ]]}
+
+
+async def _save_task_proof(
+    message: Message, sales: SalesBot, proof: str, photo_id: str = ""
+) -> None:
+    """Пруфы приняты — заявка уходит админу."""
+    from sales.tasks import MAX_PROOF_LEN, tier_by_id
+
+    user_id = message.from_user.id
+    tier = tier_by_id(sales.awaiting_task.get(user_id, ""))
+    if tier is None:
+        sales.awaiting_task.pop(user_id, None)
+        return
+
+    proof = (proof or "").strip()
+    if not proof and not photo_id:
+        await message.answer(
+            f"{badge(sales, 'warn')} Нужен скриншот или ссылки", parse_mode="HTML"
+        )
+        return
+    if len(proof) > MAX_PROOF_LEN:
+        await message.answer(
+            f"{badge(sales, 'warn')} Длинновато: {len(proof)} символов, "
+            f"можно до {MAX_PROOF_LEN}",
+            parse_mode="HTML",
+        )
+        return
+
+    task = sales.store.create_task(
+        user_id, tier.id, proof, photo_id, message.from_user.username or ""
+    )
+    sales.awaiting_task.pop(user_id, None)
+
+    await _reply(
+        message.answer, sales,
+        f"{badge(sales, 'ok')} <b>Заявка #{task.id} принята</b>\n\n"
+        f"{badge(sales, 'clock')} Проверю размещение и отвечу сюда же.",
+        {"inline_keyboard": [[
+            _button(sales, "back", "В меню", callback_data="menu")
+        ]]},
+    )
+
+    head = (
+        f"{badge(sales, 'grant')} <b>Задание на проверку</b> #{task.id}\n"
+        f"{badge(sales, 'user')} От: {task.mention}\n"
+        f"{badge(sales, 'price')} {tier.name}, доступ на {tier.term}\n\n"
+        f"{html.escape(proof) or '—'}"
+    )
+    for admin in sales.config.admin_ids:
+        try:
+            if photo_id:
+                await sales.bot.send_photo(
+                    admin, photo_id, caption=head, parse_mode="HTML",
+                    reply_markup=_as_markup(task_review_keyboard(sales, task.id)),
+                )
+            else:
+                await _reply(
+                    lambda text_, **kw: sales.bot.send_message(admin, text_, **kw),
+                    sales, head, task_review_keyboard(sales, task.id),
+                )
+        except Exception as exc:
+            logger.warning("Заявку %s админу %s не отнёс: %s", task.id, admin, exc)
+
+
+@router.message(F.photo)
+async def task_photo(message: Message, sales: SalesBot) -> None:
+    """Скриншот размещения: он же пруф."""
+    if message.from_user.id not in sales.awaiting_task:
+        return
+    await _save_task_proof(
+        message, sales, message.caption or "", message.photo[-1].file_id
+    )
 
 
 # --- реклама в боте ---
@@ -1571,6 +1732,7 @@ def admin_keyboard(sales: "SalesBot") -> dict:
             _button(sales, "messages", "Рассылка", callback_data="a:cast"),
             _button(sales, "star", "Реклама", callback_data="a:ads"),
         ],
+        [_button(sales, "grant", "Задания", callback_data="a:tasks")],
         [
             _button(sales, "note", "Пост в боте", callback_data="a:post"),
             _button(sales, "user", "Сменить режим", callback_data="view"),
@@ -1772,6 +1934,135 @@ def ad_review_keyboard(sales: "SalesBot", ad_id: int) -> dict:
         _button(sales, "ok", "Опубликовать", callback_data=f"a:adok:{ad_id}"),
         _button(sales, "revoke", "Отклонить", callback_data=f"a:adno:{ad_id}"),
     ]]}
+
+
+@router.callback_query(F.data == "a:tasks")
+async def admin_tasks(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Очередь заданий, ждущих проверки."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    from sales.tasks import tier_by_id
+
+    waiting = sales.store.tasks("review")
+    counts = sales.store.tasks_count()
+    head = (
+        f"{badge(sales, 'grant')} <b>Задания</b>\n\n"
+        f"{badge(sales, 'clock')} На проверке: {counts.get('review', 0)}\n"
+        f"{badge(sales, 'ok')} Одобрено: {counts.get('done', 0)}\n"
+        f"{badge(sales, 'warn')} Отклонено: {counts.get('declined', 0)}"
+    )
+    rows = []
+    for task in waiting:
+        tier = tier_by_id(task.tier)
+        rows.append([_button(
+            sales, "star",
+            f"#{task.id} {task.mention} — {tier.term if tier else task.tier}",
+            callback_data=f"a:taskshow:{task.id}",
+        )])
+    rows.append([_button(sales, "back", "Назад", callback_data="a:menu")])
+    await _reply(callback.message.edit_text, sales, head, {"inline_keyboard": rows})
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("a:taskshow:"))
+async def admin_task_show(callback: CallbackQuery, sales: SalesBot) -> None:
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    from sales.tasks import tier_by_id
+
+    task = sales.store.task(int(callback.data.rsplit(":", 1)[1]))
+    if task is None:
+        await callback.answer("Заявка не найдена", show_alert=True)
+        return
+
+    tier = tier_by_id(task.tier)
+    head = (
+        f"{badge(sales, 'grant')} <b>Задание #{task.id}</b>\n"
+        f"{badge(sales, 'user')} От: {task.mention}\n"
+        f"{badge(sales, 'price')} {tier.name if tier else task.tier}, "
+        f"доступ на {tier.term if tier else '?'}\n\n"
+        f"{html.escape(task.proof) or '—'}"
+    )
+    if task.photo_id:
+        await callback.message.answer_photo(
+            task.photo_id, caption=head, parse_mode="HTML",
+            reply_markup=_as_markup(task_review_keyboard(sales, task.id)),
+        )
+    else:
+        await _reply(
+            callback.message.edit_text, sales, head,
+            task_review_keyboard(sales, task.id),
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("a:taskok:"))
+async def admin_task_accept(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Задание засчитано — выдаём подписку на срок уровня."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    from sales.tasks import tier_by_id
+
+    task = sales.store.task(int(callback.data.rsplit(":", 1)[1]))
+    if task is None or task.status != "review":
+        await callback.answer("Заявка уже закрыта", show_alert=True)
+        return
+
+    tier = tier_by_id(task.tier)
+    if tier is None:
+        await callback.answer("Неизвестный уровень задания", show_alert=True)
+        return
+
+    subscription = sales.store.grant(
+        task.user_id, task.tier, tier.days, username=task.username
+    )
+    sales.store.set_task_status(task.id, "done")
+    note = await _send_invite(sales, task.user_id, subscription)
+    sales.schedule_backup()
+
+    await _reply(
+        callback.message.answer, sales,
+        f"{badge(sales, 'ok')} <b>Задание #{task.id} засчитано</b>\n"
+        f"{badge(sales, 'user')} {task.mention} — доступ на {tier.term}{note}",
+        {"inline_keyboard": [[
+            _button(sales, "back", "К заданиям", callback_data="a:tasks")
+        ]]},
+    )
+    await callback.answer("Доступ выдан")
+
+
+@router.callback_query(F.data.startswith("a:taskno:"))
+async def admin_task_decline(callback: CallbackQuery, sales: SalesBot) -> None:
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    task = sales.store.task(int(callback.data.rsplit(":", 1)[1]))
+    if task is None or task.status != "review":
+        await callback.answer("Заявка уже закрыта", show_alert=True)
+        return
+
+    sales.store.set_task_status(task.id, "declined")
+    await sales._safe_send(
+        task.user_id,
+        f"{badge(sales, 'warn')} Задание не засчитали. Пришли пруфы получше: "
+        "скриншот размещения и ссылки на сами сообщения.",
+        parse_mode="HTML",
+    )
+    await _reply(
+        callback.message.answer, sales,
+        f"{badge(sales, 'warn')} <b>Задание #{task.id} отклонено</b>",
+        {"inline_keyboard": [[
+            _button(sales, "back", "К заданиям", callback_data="a:tasks")
+        ]]},
+    )
+    await callback.answer("Отклонено")
 
 
 @router.callback_query(F.data == "a:ads")
@@ -2583,6 +2874,10 @@ async def text_input(message: Message, sales: SalesBot) -> None:
 
     if user_id in sales.awaiting_text:
         await _save_pitch(message, sales, (message.text or "").strip())
+        return
+
+    if user_id in sales.awaiting_task:
+        await _save_task_proof(message, sales, message.text or raw)
         return
 
     if user_id in sales.awaiting_ad:
