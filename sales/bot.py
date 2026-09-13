@@ -2098,6 +2098,16 @@ LOGIN_HINT = (
 )
 
 
+def looks_like_phone(raw: str) -> str:
+    """Номер телефона из текста: «+7 900 123-45-67» — тоже номер."""
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if not raw.strip().startswith("+") or not 8 <= len(digits) <= 15:
+        return ""
+    if any(ch.isalpha() for ch in raw):
+        return ""
+    return "+" + digits
+
+
 async def _login_cancel(sales: "SalesBot", user_id: int) -> None:
     """Бросаем начатый вход: клиент закрываем, чтобы не висел на связи."""
     state = sales.pending_login.pop(user_id, None)
@@ -2163,8 +2173,8 @@ async def _login_send_code(message: Message, sales: SalesBot, raw: str) -> None:
     from telethon import TelegramClient
     from telethon.sessions import StringSession
 
-    phone = "".join(ch for ch in raw if ch.isdigit() or ch == "+").strip()
-    if len(phone.lstrip("+")) < 8:
+    phone = looks_like_phone(raw)
+    if not phone:
         await message.answer(
             f"{badge(sales, 'warn')} Не похоже на номер. Пример: "
             "<code>+79001234567</code>",
@@ -2175,18 +2185,29 @@ async def _login_send_code(message: Message, sales: SalesBot, raw: str) -> None:
     client = TelegramClient(
         StringSession(), sales.config.api_id, sales.config.api_hash
     )
+    note = await message.answer(
+        f"{badge(sales, 'clock')} Запрашиваю код…", parse_mode="HTML"
+    )
     try:
-        await client.connect()
-        sent = await client.send_code_request(phone)
+        logger.info("Вход: запрашиваю код на %s", phone)
+        await asyncio.wait_for(client.connect(), timeout=30)
+        sent = await asyncio.wait_for(client.send_code_request(phone), timeout=60)
     except Exception as exc:
         with suppress(Exception):
             await client.disconnect()
         sales.pending_login.pop(message.from_user.id, None)
+        reason = str(exc) or type(exc).__name__
+        logger.warning("Вход: код не ушёл (%s)", reason)
+        with suppress(Exception):
+            await note.delete()
         await message.answer(
-            f"{badge(sales, 'warn')} Код не ушёл: {html.escape(str(exc))}",
+            f"{badge(sales, 'warn')} Код не ушёл: {html.escape(reason)}",
             parse_mode="HTML",
         )
         return
+
+    with suppress(Exception):
+        await note.delete()
 
     sales.pending_login[message.from_user.id] = {
         "step": "code", "client": client, "phone": phone,
@@ -3519,6 +3540,14 @@ async def text_input(message: Message, sales: SalesBot) -> None:
     action = sales.awaiting_admin.get(user_id)
     if action and sales.is_admin(user_id):
         await _handle_admin_input(message, sales, action, raw)
+        return
+
+    if sales.is_admin(user_id) and looks_like_phone(raw):
+        # Шаг входа живёт в памяти: перезапуск его теряет, и номер повисал
+        # без ответа. Раз это номер от админа — начинаем вход заново
+        logger.info("Номер от админа без начатого входа — начинаю вход")
+        sales.pending_login[user_id] = {"step": "phone"}
+        await _login_send_code(message, sales, raw)
 
 
 async def _save_ad_text(message: Message, sales: SalesBot, raw: str) -> None:
