@@ -385,21 +385,20 @@ class ProfileRoutingTest(unittest.TestCase):
         self.assertEqual([name for name, _ in self.notifier.sent], ["Любые"])
 
     def test_three_filters_everywhere(self) -> None:
-        """Покупатель попросил три фильтра: рейтинг, число подарков, новичок."""
+        """Покупатель оставил три фильтра: русский, 1–3 подарка, лвл 0–1."""
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
         picky = [p for p in profiles if not p.stale]
 
         for topic in picky:
-            if topic.female_only:
-                continue  # у «Девочек» свой отбор: имя продавца, а не уровень
-            self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
+            self.assertTrue(topic.russian_only, topic.name)
             self.assertEqual(topic.owner_gifts_range, (1, 3), topic.name)
-            self.assertTrue(topic.first_sale, topic.name)
+            self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
             self.assertTrue(topic.only_stars, f"{topic.name}: за TON не покупаем")
-            # Платные сообщения — это плата за каждую попытку заговорить
-            self.assertTrue(topic.free_messages, f"{topic.name}: писать бесплатно")
             # Всё остальное снято: каждый лишний фильтр резал поток
-            self.assertFalse(topic.russian_only, topic.name)
+            self.assertFalse(topic.first_sale, topic.name)
+            self.assertFalse(topic.no_traders, topic.name)
+            self.assertFalse(topic.free_messages, topic.name)
+            self.assertFalse(topic.has_photo, topic.name)
             self.assertFalse(topic.has_username, topic.name)
             self.assertFalse(topic.new_account, topic.name)
             self.assertFalse(topic.online_now, topic.name)

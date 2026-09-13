@@ -106,12 +106,11 @@ class FilterTest(unittest.TestCase):
         )
         self.assertIsNone(topic.reject_reason(self._seller(about="люблю котов")))
 
-    def test_enabled_in_the_repo_config(self) -> None:
+    def test_off_in_the_repo_config(self) -> None:
+        """Фильтр остаётся в коде, но темы его не просят: он резал поток."""
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
         for topic in profiles:
-            if topic.stale:
-                continue
-            self.assertTrue(topic.no_traders, topic.name)
+            self.assertFalse(topic.no_traders, topic.name)
 
 
 

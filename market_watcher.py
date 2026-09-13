@@ -595,11 +595,10 @@ class MarketWatcher:
         ):
             seen_lots = 1
         if seen_lots and candidates:
-            fresh = [p for p in candidates if not p.new_seller]
-            if not fresh:
-                self.stats.repeats += 1
-                self.stats.drop("уже показывали этого продавца")
-            candidates = fresh
+            # Одному продавцу — одно сообщение, в любой теме и навсегда
+            self.stats.repeats += 1
+            self.stats.drop("уже показывали этого продавца")
+            candidates = []
 
         # Тот же подарок в ленте — это спам: слаги разные, а на вид одно и то же
         if candidates and self.storage.gift_shown_recently(listing.title, GIFT_REPEAT):

@@ -147,10 +147,11 @@ class SeenBeforeTest(unittest.TestCase):
         self.storage.conn.commit()
         self.assertEqual(self._sell(watcher, "C-2"), [], "ник его выдаёт")
 
-    def test_without_the_flag_the_seller_comes_back(self) -> None:
+    def test_seller_never_comes_back_even_without_the_flag(self) -> None:
+        """Повтор продавца режется всегда: тема об этом просить не должна."""
         watcher = self._watcher(self._topics(False))
         self.assertEqual(self._sell(watcher, "B-1"), ["Все"])
-        self.assertEqual(self._sell(watcher, "B-2"), ["Все"])
+        self.assertEqual(self._sell(watcher, "B-2"), [], "второй раз — никогда")
 
 
 class UnderpricedTest(unittest.TestCase):
@@ -179,22 +180,22 @@ class UnderpricedTest(unittest.TestCase):
 
 
 class RepoConfigTest(unittest.TestCase):
-    def test_every_topic_wants_a_newbie(self) -> None:
-        """Набор фильтров тот же, с каким логгер начинал работать."""
+    def test_every_topic_wants_a_russian_newbie(self) -> None:
+        """Фильтров ровно три: русский продавец, 1–3 подарка, уровень 0–1."""
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
         self.assertTrue(profiles)
         for topic in profiles:
             self.assertTrue(topic.only_stars, topic.name)
-            self.assertTrue(topic.free_messages, topic.name)
-            self.assertTrue(topic.no_traders, topic.name)
-            self.assertTrue(topic.first_sale, topic.name)
-            # Язык продавца поток не режет, а повторы режутся: один продавец
-            # и один и тот же подарок приходят по разу
-            self.assertFalse(topic.russian_only, topic.name)
-            self.assertTrue(topic.new_seller, topic.name)
-            self.assertTrue(topic.unique_gift, topic.name)
+            self.assertTrue(topic.russian_only, topic.name)
             self.assertEqual(topic.owner_gifts_range, (1, 3), topic.name)
             self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
+            # Остальное сняли — поток важнее. Повтор продавца режется и без
+            # флага, поэтому темам он больше не нужен
+            self.assertFalse(topic.free_messages, topic.name)
+            self.assertFalse(topic.no_traders, topic.name)
+            self.assertFalse(topic.first_sale, topic.name)
+            self.assertFalse(topic.new_seller, topic.name)
+            self.assertFalse(topic.unique_gift, topic.name)
 
 
 if __name__ == "__main__":
