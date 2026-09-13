@@ -48,6 +48,8 @@ class SalesBot:
         self.awaiting_text: set[int] = set()  # кто меняет текст продавцу
         self.awaiting_ad: set[int] = set()    # кто прислал оплату и пишет рекламу
         self.awaiting_team: set[int] = set()  # кто пишет заявку в тиму
+        # Вход в аккаунт логгера прямо из бота: id админа -> шаг входа
+        self.pending_login: dict[int, dict] = {}
         # Кто выполняет задание: id -> выбранный уровень (task:week и прочие)
         self.awaiting_task: dict[int, str] = {}
         # Админ набирает рассылку: id админа -> текст, ждущий подтверждения
@@ -2081,6 +2083,240 @@ def ad_review_keyboard(sales: "SalesBot", ad_id: int) -> dict:
     ]]}
 
 
+def userbot_keyboard(sales: "SalesBot") -> dict:
+    """Под экраном аккаунта: вход в него и возврат в панель."""
+    return {"inline_keyboard": [
+        [_button(sales, "link", "Войти в аккаунт логгера", callback_data="a:login")],
+        [_button(sales, "back", "Назад", callback_data="a:menu")],
+    ]}
+
+
+LOGIN_HINT = (
+    "Код Telegram пришлёт в сам аккаунт. Присылай его сюда "
+    "<b>через дефис</b>: <code>1-2-3-4-5</code> — код, написанный подряд, "
+    "Telegram гасит сам."
+)
+
+
+async def _login_cancel(sales: "SalesBot", user_id: int) -> None:
+    """Бросаем начатый вход: клиент закрываем, чтобы не висел на связи."""
+    state = sales.pending_login.pop(user_id, None)
+    if state is None:
+        return
+    client = state.get("client")
+    if client is not None:
+        with suppress(Exception):
+            await client.disconnect()
+
+
+@router.callback_query(F.data == "a:login")
+async def admin_login(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Вход в аккаунт логгера из бота: телефон, код, при нужде пароль."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    if not (sales.config.api_id and sales.config.api_hash):
+        await callback.answer(
+            "Нет API_ID и API_HASH — без них вход невозможен", show_alert=True
+        )
+        return
+
+    await _login_cancel(sales, callback.from_user.id)
+    sales.pending_login[callback.from_user.id] = {"step": "phone"}
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'user')} <b>Вход в аккаунт логгера</b>\n\n"
+        f"{badge(sales, 'note')} Пришли номер аккаунта логгера "
+        "в формате <code>+79001234567</code>.\n"
+        f"{badge(sales, 'info')} {LOGIN_HINT}",
+        {"inline_keyboard": [[
+            _button(sales, "back", "Отмена", callback_data="a:userbot")
+        ]]},
+    )
+    await callback.answer()
+
+
+async def _login_input(message: Message, sales: SalesBot, raw: str) -> None:
+    """Шаги входа. Сообщения с кодом и паролем удаляем сразу после приёма."""
+    from sales.session_setup import clean_code
+
+    user_id = message.from_user.id
+    state = sales.pending_login.get(user_id, {})
+    step = state.get("step")
+
+    if step == "phone":
+        await _login_send_code(message, sales, raw)
+        return
+
+    with suppress(Exception):  # код и пароль в переписке не держим
+        await message.delete()
+
+    if step == "code":
+        await _login_sign_in(message, sales, code=clean_code(raw))
+    elif step == "password":
+        await _login_sign_in(message, sales, password=raw)
+
+
+async def _login_send_code(message: Message, sales: SalesBot, raw: str) -> None:
+    """Запрашиваем код на номер аккаунта логгера."""
+    from telethon import TelegramClient
+    from telethon.sessions import StringSession
+
+    phone = "".join(ch for ch in raw if ch.isdigit() or ch == "+").strip()
+    if len(phone.lstrip("+")) < 8:
+        await message.answer(
+            f"{badge(sales, 'warn')} Не похоже на номер. Пример: "
+            "<code>+79001234567</code>",
+            parse_mode="HTML",
+        )
+        return
+
+    client = TelegramClient(
+        StringSession(), sales.config.api_id, sales.config.api_hash
+    )
+    try:
+        await client.connect()
+        sent = await client.send_code_request(phone)
+    except Exception as exc:
+        with suppress(Exception):
+            await client.disconnect()
+        sales.pending_login.pop(message.from_user.id, None)
+        await message.answer(
+            f"{badge(sales, 'warn')} Код не ушёл: {html.escape(str(exc))}",
+            parse_mode="HTML",
+        )
+        return
+
+    sales.pending_login[message.from_user.id] = {
+        "step": "code", "client": client, "phone": phone,
+        "hash": sent.phone_code_hash,
+    }
+    await _reply(
+        message.answer, sales,
+        f"{badge(sales, 'clock')} <b>Код отправлен на {html.escape(phone)}</b>\n\n"
+        f"{badge(sales, 'note')} {LOGIN_HINT}",
+        {"inline_keyboard": [[
+            _button(sales, "back", "Отмена", callback_data="a:userbot")
+        ]]},
+    )
+
+
+async def _login_sign_in(
+    message: Message, sales: SalesBot, code: str = "", password: str = ""
+) -> None:
+    """Код или пароль приняты — если вошли, строку кладём на диск."""
+    state = sales.pending_login.get(message.from_user.id)
+    if state is None:
+        return
+
+    client = state["client"]
+    try:
+        if password:
+            await client.sign_in(password=password)
+        else:
+            if not code:
+                await message.answer(
+                    f"{badge(sales, 'warn')} В сообщении нет цифр кода",
+                    parse_mode="HTML",
+                )
+                return
+            await client.sign_in(
+                state["phone"], code, phone_code_hash=state["hash"]
+            )
+    except Exception as exc:
+        name = type(exc).__name__
+        if name == "SessionPasswordNeededError":
+            state["step"] = "password"
+            await _reply(
+                message.answer, sales,
+                f"{badge(sales, 'warn')} <b>На аккаунте облачный пароль</b>\n\n"
+                f"{badge(sales, 'note')} Пришли его сюда — сообщение сразу удалю.",
+                {"inline_keyboard": [[
+                    _button(sales, "back", "Отмена", callback_data="a:userbot")
+                ]]},
+            )
+            return
+        if name in {"PhoneCodeInvalidError", "PhoneCodeExpiredError"}:
+            await message.answer(
+                f"{badge(sales, 'warn')} Код не подошёл — пришли ещё раз "
+                "или начни вход заново.",
+                parse_mode="HTML",
+            )
+            return
+        await _login_cancel(sales, message.from_user.id)
+        await message.answer(
+            f"{badge(sales, 'warn')} Вход не вышел: {html.escape(str(exc))}",
+            parse_mode="HTML",
+        )
+        return
+
+    await _login_done(message, sales, client)
+
+
+async def _login_done(message: Message, sales: SalesBot, client) -> None:
+    """Вошли: сохраняем строку на том и перезапускаемся на ней."""
+    import os
+
+    from sales.session_setup import save
+
+    session_string = client.session.save()
+    try:
+        me = await client.get_me()
+        nick = f"@{me.username}" if me.username else str(me.id)
+    except Exception:
+        nick = "аккаунт"
+    with suppress(Exception):
+        await client.disconnect()
+    sales.pending_login.pop(message.from_user.id, None)
+
+    path = save(sales.storage_path, session_string)
+    logger.warning("Вошли в %s через бота, строка легла в %s", nick, path)
+
+    await _reply(
+        message.answer, sales,
+        f"{badge(sales, 'ok')} <b>Вошли: {html.escape(nick)}</b>\n\n"
+        f"{badge(sales, 'note')} Строка сохранена на диске — переживёт "
+        "перезапуск, вписывать её никуда не надо.\n"
+        f"{badge(sales, 'clock')} Перезапускаюсь, логи пойдут через минуту.\n\n"
+        f"{badge(sales, 'info')} Сидеть в аккаунте с телефона можно. Главное — "
+        "не завершай сеанс логгера в «Устройствах» и не запускай эту же "
+        "строку где-то ещё.",
+        {"inline_keyboard": [[
+            _button(sales, "back", "В панель", callback_data="a:menu")
+        ]]},
+    )
+    # Логгер поднимается с сессией только на старте, поэтому выходим: хостинг
+    # поднимет процесс сам (restartPolicy ALWAYS) и подхватит новую строку
+    asyncio.get_running_loop().call_later(2, os._exit, 0)
+
+
+@router.message(Command("session"))
+async def session_command(message: Message, sales: SalesBot) -> None:
+    """Короткий путь ко входу, когда панель открывать некогда."""
+    if not sales.is_admin(message.from_user.id):
+        return
+    if not (sales.config.api_id and sales.config.api_hash):
+        await message.answer(
+            f"{badge(sales, 'warn')} Нет API_ID и API_HASH — вход невозможен",
+            parse_mode="HTML",
+        )
+        return
+
+    await _login_cancel(sales, message.from_user.id)
+    sales.pending_login[message.from_user.id] = {"step": "phone"}
+    await _reply(
+        message.answer, sales,
+        f"{badge(sales, 'user')} <b>Вход в аккаунт логгера</b>\n\n"
+        f"{badge(sales, 'note')} Пришли номер в формате "
+        "<code>+79001234567</code>.\n"
+        f"{badge(sales, 'info')} {LOGIN_HINT}",
+        {"inline_keyboard": [[
+            _button(sales, "back", "Отмена", callback_data="a:userbot")
+        ]]},
+    )
+
+
 @router.callback_query(F.data == "a:userbot")
 async def admin_userbot(callback: CallbackQuery, sales: SalesBot) -> None:
     """Что сейчас с аккаунтом логгера — чтобы не заходить в него самому.
@@ -2092,13 +2328,17 @@ async def admin_userbot(callback: CallbackQuery, sales: SalesBot) -> None:
         await callback.answer()
         return
 
+    await _login_cancel(sales, callback.from_user.id)  # «Отмена» ведёт сюда
+
     client = sales.resolver
     if client is None:
         await _reply(
             callback.message.edit_text, sales,
             f"{badge(sales, 'warn')} <b>Аккаунт логгера</b>\n\n"
-            "Userbot не подключён — смотреть нечего.",
-            admin_keyboard(sales),
+            f"{badge(sales, 'info')} Userbot не подключён — логов нет.\n"
+            f"{badge(sales, 'note')} Войди в аккаунт логгера прямо здесь, "
+            "строка сессии сохранится на диске.",
+            userbot_keyboard(sales),
         )
         await callback.answer()
         return
@@ -2119,6 +2359,11 @@ async def admin_userbot(callback: CallbackQuery, sales: SalesBot) -> None:
             "перезапустится и возьмёт запасную строку из SESSION_STRING."
         )
 
+    from sales.session_setup import load_saved
+
+    if load_saved(sales.storage_path):
+        lines.append(f"{badge(sales, 'note')} Строка сессии лежит на диске")
+
     lines.append("")
     lines.append(
         f"{badge(sales, 'info')} Заходить в этот аккаунт не нужно: каждый вход "
@@ -2126,7 +2371,7 @@ async def admin_userbot(callback: CallbackQuery, sales: SalesBot) -> None:
         "отозванной сессией."
     )
     await _reply(
-        callback.message.edit_text, sales, "\n".join(lines), admin_keyboard(sales)
+        callback.message.edit_text, sales, "\n".join(lines), userbot_keyboard(sales)
     )
     await callback.answer()
 
@@ -3216,6 +3461,10 @@ async def text_input(message: Message, sales: SalesBot) -> None:
     """Ввод для диалогов: свой срок у покупателя и данные для админ-панели."""
     user_id = message.from_user.id
     raw = (message.text or "").strip()
+
+    if user_id in sales.pending_login and sales.is_admin(user_id):
+        await _login_input(message, sales, raw)
+        return
 
     if user_id in sales.awaiting_days:
         if not raw.isdigit():

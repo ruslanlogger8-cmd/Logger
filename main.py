@@ -137,9 +137,16 @@ async def run() -> None:
                     "Фильтры по владельцу и по цене коллекции отключены."
                 )
                 if config.market_mode and not config.upgrades_mode:
-                    storage.close()
-                    await session_lock.release()
-                    raise RuntimeError("Режим маркета без userbot невозможен")
+                    # Логов не будет, но бот продажи и админка работают: иначе
+                    # из-за умершей сессии падало вообще всё
+                    logger.error(
+                        "Логи выключены: без userbot маркет не обойти. "
+                        "Войди в аккаунт логгера через бота: /session"
+                    )
+                    await notifier.send_text(
+                        f"{emoji.render('warn')} Логи выключены, пока нет сессии.\n"
+                        "Войди в аккаунт логгера прямо здесь: /session"
+                    )
 
         if _due(storage, "check:startup", 1):
             await notifier.send_text(_startup_text(config, emoji, (seen, sent)))
@@ -178,7 +185,7 @@ async def run() -> None:
 
         tasks = []
         if userbot is not None:
-            tasks.append(_keepalive(userbot, notifier, emoji))
+            tasks.append(_keepalive(userbot, notifier, emoji, config))
         if config.upgrades_mode:
             tasks.append(
                 GiftWatcher(
@@ -358,11 +365,14 @@ async def _open_userbot(config, TelegramClient):
     Одну строку нельзя гонять в двух местах сразу — Telegram убьёт ключ. Поэтому
     держи запасные: своя для ручных запусков, отдельная для логгера.
     """
+    from sales.session_setup import sessions_for
+
+    strings = sessions_for(config)  # первой идёт добытая через бота
     sessions: list = []
-    if config.session_strings:
+    if strings:
         from telethon.sessions import StringSession
 
-        sessions = [StringSession(raw) for raw in config.session_strings]
+        sessions = [StringSession(raw) for raw in strings]
     else:
         sessions = [config.session_name]  # файл сессии рядом с кодом
 
@@ -387,7 +397,7 @@ async def _open_userbot(config, TelegramClient):
 KEEPALIVE_INTERVAL = 240  # раз в четыре минуты дёргаем связь, чтобы не засыпала
 
 
-async def _keepalive(userbot, notifier, emoji) -> None:
+async def _keepalive(userbot, notifier, emoji, config=None) -> None:
     """Держим userbot на связи и замечаем, когда сессия умерла.
 
     Молчащее соединение Telegram закрывает сам, а обход маркета в тихий час
@@ -428,7 +438,23 @@ async def _keepalive(userbot, notifier, emoji) -> None:
                     "строка, продолжу на ней. Иначе вставь новую."
                 )
                 logger.error("Сессия отозвана (%s), перезапускаюсь", name)
+                _drop_dead_session(userbot, config)
                 raise SystemExit(1)
+
+
+def _drop_dead_session(userbot, config) -> None:
+    """Отозванную строку убираем с тома: иначе она мешает и после входа."""
+    if config is None:
+        return
+
+    from sales.session_setup import clear, load_saved
+
+    try:
+        current = userbot.session.save()
+    except Exception:  # файловая сессия строку не отдаёт — и не надо
+        return
+    if current and current == load_saved(config.db_path) and clear(config.db_path):
+        logger.warning("Отозванную сессию с тома убрал")
 
 
 async def _connect_userbot(userbot) -> str | None:
