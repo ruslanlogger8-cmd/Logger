@@ -43,6 +43,26 @@ class ClaimKeyboardTest(unittest.TestCase):
         self.assertEqual(len(rows[0]), 1, "ника нет — писать некуда")
 
 
+class SellerFromCardTest(unittest.TestCase):
+    """Ник для кнопки «Написать» берём из карточки, когда база молчит."""
+
+    def test_nick_from_the_card(self) -> None:
+        from card import seller_from_card
+
+        card = (
+            "\U0001f381 <b>PlushPepe #3</b>\n"
+            "\U0001f464 @nastya_top\n"
+            "https://t.me/nft/PlushPepe-3"
+        )
+        self.assertEqual(seller_from_card(card), "nastya_top")
+
+    def test_card_without_a_nick(self) -> None:
+        from card import seller_from_card
+
+        self.assertEqual(seller_from_card("\U0001f381 <b>PlushPepe #3</b>"), "")
+        self.assertEqual(seller_from_card(""), "")
+
+
 class UnmarkedTest(unittest.TestCase):
     """Занял лот и не отметил исход — такой разговор для статистики потерян."""
 

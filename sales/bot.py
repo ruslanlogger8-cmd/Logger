@@ -154,6 +154,11 @@ class SalesBot:
 
         signals = self._signals(slug)
         template = self.store.get_pitch(user_id)
+        # Ник берём из базы, а если её нет — из самой карточки: кнопка
+        # «Написать» должна быть у занявшего в любом случае
+        from card import seller_from_card
+
+        seller = (signals or {}).get("seller") or seller_from_card(source.html_text)
         tail += (
             f"{emoji.render('info')} <b>Что написать продавцу</b> "
             "<i>(нажми, чтобы скопировать)</i>\n"
@@ -165,8 +170,7 @@ class SalesBot:
                 head + source.html_text + tail.rstrip(),
                 parse_mode="HTML",
                 reply_markup=_as_markup(claim_keyboard(
-                    self, slug, seller=(signals or {}).get("seller") or "",
-                    template=template,
+                    self, slug, seller=seller, template=template,
                 )),
             )
         except Exception as exc:

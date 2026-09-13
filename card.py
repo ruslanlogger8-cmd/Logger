@@ -28,6 +28,9 @@ SLUG_LINE_RE = re.compile(r"<code>[A-Za-z][\w]*-\d+</code>")
 # уведут в обход захвата. В карточке она выглядит как значок и @ник
 SELLER_LINE_RE = re.compile(r"Продавец\s*:|@[A-Za-z][\w]{3,}")
 
+# Ник продавца в карточке: строка с @ником, не считая ссылок на подарок
+SELLER_NICK_RE = re.compile(r"@([A-Za-z][A-Za-z0-9_]{3,31})")
+
 # Ссылка на подарок отдельной строкой: t.me/nft/Slug-123
 GIFT_LINK_RE = re.compile(r"https?://t\.me/nft/\S+", re.IGNORECASE)
 
@@ -401,6 +404,16 @@ def _seller_line(listing, owner) -> str:
     """
     name = seller_username(listing, owner)
     return f"@{html.escape(name)}" if name else ""
+
+
+def seller_from_card(html_text: str) -> str:
+    """@ник продавца из готовой карточки — запасной путь, когда база молчит.
+
+    Кнопка «Написать» нужна тому, кто занял лот, всегда: без неё он ищет
+    продавца руками, а ник в карточке уже есть.
+    """
+    found = SELLER_NICK_RE.search(html_text or "")
+    return found.group(1) if found else ""
 
 
 def _now(timezone: str) -> str:
