@@ -2254,8 +2254,12 @@ async def _login_send_code(message: Message, sales: SalesBot, raw: str) -> None:
         )
         return
 
+    from session_guard import DEVICE
+
+    # Сеанс подписываем: в «Устройствах» его видно как Logger и его не
+    # завершают заодно с чужими
     client = TelegramClient(
-        StringSession(), sales.config.api_id, sales.config.api_hash
+        StringSession(), sales.config.api_id, sales.config.api_hash, **DEVICE
     )
     note = await message.answer(
         f"{badge(sales, 'clock')} Запрашиваю код…", parse_mode="HTML"
@@ -2457,11 +2461,27 @@ async def admin_userbot(callback: CallbackQuery, sales: SalesBot) -> None:
     if load_saved(sales.storage_path):
         lines.append(f"{badge(sales, 'note')} Строка сессии лежит на диске")
 
+    try:
+        from session_guard import describe
+
+        state = await describe(client)
+        lines.append(
+            f"{badge(sales, 'status')} Сеансов на аккаунте: {state['count']}, "
+            f"авто-выход через {state['ttl_days']} дн."
+        )
+        if state["names"]:
+            lines.append(
+                f"{badge(sales, 'info')} Устройства: "
+                f"{html.escape(', '.join(state['names'][:6]))}"
+            )
+    except Exception as exc:  # сеансы не прочитались — не беда
+        logger.info("Сеансы не показал: %s", exc)
+
     lines.append("")
     lines.append(
-        f"{badge(sales, 'info')} Заходить в этот аккаунт не нужно: каждый вход "
-        "Telegram считает новым устройством, и однажды это кончается "
-        "отозванной сессией."
+        f"{badge(sales, 'info')} Сидеть на аккаунте с телефона можно — логгеру "
+        "это не мешает. Нельзя одно: завершать сеанс <b>Logger</b> в "
+        "«Устройствах» и запускать ту же строку где-то ещё."
     )
     await _reply(
         callback.message.edit_text, sales, "\n".join(lines), userbot_keyboard(sales)

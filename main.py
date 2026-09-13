@@ -127,6 +127,11 @@ async def run() -> None:
             if problem is None:
                 me = await userbot.get_me()
                 logger.info("Userbot: @%s", me.username or me.id)
+                # Telegram сам гасит сеансы, которыми давно не пользовались:
+                # логгер сидит тихо и попадает под это правило
+                from session_guard import keep_sessions
+
+                await keep_sessions(userbot)
                 owner_checker = OwnerChecker(userbot)
             else:
                 # Userbot не поднялся — не роняем логгер, работаем без его фильтров
