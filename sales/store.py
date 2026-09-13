@@ -71,6 +71,19 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, created_at);
 
+-- Топ тима: заявка на вход в группу работы, её принимает админ
+CREATE TABLE IF NOT EXISTS team (
+    user_id     INTEGER PRIMARY KEY,
+    username    TEXT NOT NULL DEFAULT '',
+    note        TEXT NOT NULL DEFAULT '',        -- пара слов о себе
+    status      TEXT NOT NULL DEFAULT 'review',  -- review | member | declined
+    created_at  TEXT NOT NULL,
+    decided_at  TEXT,
+    idle_at     TEXT                             -- когда отметили, что не работает
+);
+
+CREATE INDEX IF NOT EXISTS idx_team_status ON team(status, created_at);
+
 -- Реклама в боте: оплаченное размещение ждёт текста, потом модерации
 CREATE TABLE IF NOT EXISTS ads (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -137,6 +150,22 @@ class Task:
     photo_id: str
     status: str
     created_at: datetime
+
+    @property
+    def mention(self) -> str:
+        return f"@{self.username}" if self.username else str(self.user_id)
+
+
+@dataclass(frozen=True)
+class TeamMember:
+    """Заявка в топ тиму или уже принятый работник."""
+
+    user_id: int
+    username: str
+    note: str
+    status: str
+    created_at: datetime
+    idle_at: datetime | None = None
 
     @property
     def mention(self) -> str:
@@ -551,6 +580,59 @@ class SalesStore:
         ).fetchone()
         return _to_task(row) if row else None
 
+    # --- топ тима ---
+
+    def team_request(self, user_id: int, note: str = "", username: str = "") -> TeamMember:
+        """Заявка в тиму. Повторная переписывает старую, статус — снова review."""
+        now = _utcnow()
+        self.conn.execute(
+            "INSERT INTO team(user_id, username, note, status, created_at)"
+            " VALUES (?,?,?,'review',?)"
+            " ON CONFLICT(user_id) DO UPDATE SET username = excluded.username,"
+            " note = excluded.note, status = 'review', created_at = excluded.created_at,"
+            " decided_at = NULL, idle_at = NULL",
+            (user_id, username or "", note, _iso(now)),
+        )
+        self.conn.commit()
+        return TeamMember(user_id, username or "", note, "review", now)
+
+    def team_member(self, user_id: int) -> TeamMember | None:
+        row = self.conn.execute(
+            "SELECT * FROM team WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        return _to_team(row) if row else None
+
+    def team_list(self, status: str = "review", limit: int = 30) -> list[TeamMember]:
+        rows = self.conn.execute(
+            "SELECT * FROM team WHERE status = ? ORDER BY created_at LIMIT ?",
+            (status, limit),
+        ).fetchall()
+        return [_to_team(row) for row in rows]
+
+    def set_team_status(self, user_id: int, status: str) -> bool:
+        cursor = self.conn.execute(
+            "UPDATE team SET status = ?, decided_at = ?, idle_at = NULL"
+            " WHERE user_id = ? AND status != ?",
+            (status, _iso(_utcnow()), user_id, status),
+        )
+        self.conn.commit()
+        return cursor.rowcount > 0
+
+    def mark_team_idle(self, user_id: int) -> bool:
+        """Отметка «не работает»: с этого дня идёт отсчёт до исключения."""
+        cursor = self.conn.execute(
+            "UPDATE team SET idle_at = ? WHERE user_id = ? AND status = 'member'",
+            (_iso(_utcnow()), user_id),
+        )
+        self.conn.commit()
+        return cursor.rowcount > 0
+
+    def team_count(self) -> dict[str, int]:
+        rows = self.conn.execute(
+            "SELECT status, COUNT(*) AS n FROM team GROUP BY status"
+        ).fetchall()
+        return {row["status"]: row["n"] for row in rows}
+
     # --- реклама ---
 
     def create_ad(self, user_id: int, plan: str, method: str, username: str = "") -> Ad:
@@ -837,6 +919,17 @@ def _to_task(row: sqlite3.Row) -> Task:
         photo_id=row["photo_id"],
         status=row["status"],
         created_at=_parse(row["created_at"]),
+    )
+
+
+def _to_team(row: sqlite3.Row) -> TeamMember:
+    return TeamMember(
+        user_id=row["user_id"],
+        username=row["username"],
+        note=row["note"],
+        status=row["status"],
+        created_at=_parse(row["created_at"]),
+        idle_at=_parse(row["idle_at"]),
     )
 
 

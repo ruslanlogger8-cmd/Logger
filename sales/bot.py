@@ -47,6 +47,7 @@ class SalesBot:
         self.awaiting_days: set[int] = set()  # кто вводит свой срок
         self.awaiting_text: set[int] = set()  # кто меняет текст продавцу
         self.awaiting_ad: set[int] = set()    # кто прислал оплату и пишет рекламу
+        self.awaiting_team: set[int] = set()  # кто пишет заявку в тиму
         # Кто выполняет задание: id -> выбранный уровень (task:week и прочие)
         self.awaiting_task: dict[int, str] = {}
         # Админ набирает рассылку: id админа -> текст, ждущий подтверждения
@@ -608,6 +609,7 @@ def tariffs_keyboard(tariffs: list[Tariff], sales: "SalesBot" = None) -> dict:
     rows.append([_button(sales, "taken", "VIP-место", callback_data="vip")])
     rows.append([_button(sales, "note", "Мой текст", callback_data="text")])
     rows.append([_button(sales, "grant", "Вход за задание", callback_data="task")])
+    rows.append([_button(sales, "users", "Вход в топ тиму", callback_data="team")])
     rows.append([_button(sales, "messages", "Реклама в боте", callback_data="ads")])
     return {"inline_keyboard": rows}
 
@@ -628,6 +630,7 @@ def menu_keyboard(sales: "SalesBot") -> dict:
             _button(sales, "grant", "Вход за задание", callback_data="task"),
             _button(sales, "messages", "Реклама", callback_data="ads"),
         ],
+        [_button(sales, "users", "Вход в топ тиму", callback_data="team")],
     ]}
 
 
@@ -1119,6 +1122,142 @@ async def task_photo(message: Message, sales: SalesBot) -> None:
     await _save_task_proof(
         message, sales, message.caption or "", message.photo[-1].file_id
     )
+
+
+# --- топ тима ---
+
+
+def team_screen(sales: "SalesBot", user_id: int) -> tuple[str, dict]:
+    """Что видит человек: витрину тимы, ожидание ответа или уже доступы."""
+    from sales.team import IDLE_DAYS, PERKS, RULE, TEAM_LINK, bot_line
+
+    member = sales.store.team_member(user_id)
+
+    if member is not None and member.status == "member":
+        lines = [
+            f"{badge(sales, 'party')} <b>Ты в топ тиме</b>\n",
+            f"{badge(sales, 'link')} Группа работы — кнопкой ниже",
+            f"{badge(sales, 'gift')} Бот для работы: {html.escape(bot_line())}",
+            f"\n{badge(sales, 'warn')} {RULE}",
+        ]
+        rows = [[_button(sales, "link", "Войти в группу", url=TEAM_LINK)]]
+        rows.append([_button(sales, "back", "В меню", callback_data="menu")])
+        return "\n".join(lines), {"inline_keyboard": rows}
+
+    if member is not None and member.status == "review":
+        text = (
+            f"{badge(sales, 'clock')} <b>Заявка на проверке</b>\n\n"
+            f"{badge(sales, 'info')} Смотрю заявки сам, отвечу сюда же. "
+            "Как приму — придёт ссылка на группу и бот для работы."
+        )
+        return text, {"inline_keyboard": [[
+            _button(sales, "back", "В меню", callback_data="menu")
+        ]]}
+
+    lines = [f"{badge(sales, 'users')} <b>Вход в топ тиму</b>\n"]
+    lines.append(f"{badge(sales, 'note')} Что есть в тиме:")
+    for perk in PERKS:
+        lines.append(f"{badge(sales, 'ok')} {perk}")
+    lines.append(
+        f"\n{badge(sales, 'warn')} Правило одно: не работаешь {IDLE_DAYS} дня — "
+        "вылетаешь. Логгер даётся под работу."
+    )
+    if member is not None and member.status == "declined":
+        lines.append(
+            f"\n{badge(sales, 'info')} Прошлую заявку я отклонил — можно подать заново."
+        )
+    lines.append(f"\n{badge(sales, 'info')} Заявку принимаю я, вручную.")
+    return "\n".join(lines), {"inline_keyboard": [
+        [_button(sales, "grant", "Подать заявку", callback_data="teamgo")],
+        [_button(sales, "back", "В меню", callback_data="menu")],
+    ]}
+
+
+@router.callback_query(F.data == "team")
+async def team_menu(callback: CallbackQuery, sales: SalesBot) -> None:
+    sales.awaiting_team.discard(callback.from_user.id)
+    text, markup = team_screen(sales, callback.from_user.id)
+    await _reply(callback.message.edit_text, sales, text, markup)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "teamgo")
+async def team_apply(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Ждём пару слов о себе — по ним и решаю."""
+    from sales.team import MAX_NOTE_LEN
+
+    member = sales.store.team_member(callback.from_user.id)
+    if member is not None and member.status == "member":
+        await callback.answer("Ты уже в тиме", show_alert=True)
+        return
+    if member is not None and member.status == "review":
+        await callback.answer("Заявка уже на проверке", show_alert=True)
+        return
+
+    sales.awaiting_team.add(callback.from_user.id)
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'note')} <b>Расскажи о себе одним сообщением</b>\n\n"
+        f"{badge(sales, 'info')} Работал ли с подарками, сколько времени готов "
+        f"уделять, чем занимался раньше. До {MAX_NOTE_LEN} символов.",
+        {"inline_keyboard": [[
+            _button(sales, "back", "Отмена", callback_data="team")
+        ]]},
+    )
+    await callback.answer()
+
+
+def team_review_keyboard(sales: "SalesBot", user_id: int) -> dict:
+    return {"inline_keyboard": [[
+        _button(sales, "ok", "Принять", callback_data=f"a:teamok:{user_id}"),
+        _button(sales, "revoke", "Отклонить", callback_data=f"a:teamno:{user_id}"),
+    ]]}
+
+
+async def _save_team_note(message: Message, sales: SalesBot, raw: str) -> None:
+    """Заявка в тиму уходит админу."""
+    from sales.team import MAX_NOTE_LEN
+
+    note = (raw or "").strip()
+    if not note:
+        await message.answer(
+            f"{badge(sales, 'warn')} Напиши пару слов о себе", parse_mode="HTML"
+        )
+        return
+    if len(note) > MAX_NOTE_LEN:
+        await message.answer(
+            f"{badge(sales, 'warn')} Длинновато: {len(note)} символов, "
+            f"можно до {MAX_NOTE_LEN}",
+            parse_mode="HTML",
+        )
+        return
+
+    user = message.from_user
+    member = sales.store.team_request(user.id, note, user.username or "")
+    sales.awaiting_team.discard(user.id)
+
+    await _reply(
+        message.answer, sales,
+        f"{badge(sales, 'ok')} <b>Заявка в тиму принята</b>\n\n"
+        f"{badge(sales, 'clock')} Посмотрю и отвечу сюда же.",
+        {"inline_keyboard": [[
+            _button(sales, "back", "В меню", callback_data="menu")
+        ]]},
+    )
+
+    head = (
+        f"{badge(sales, 'users')} <b>Заявка в топ тиму</b>\n"
+        f"{badge(sales, 'user')} От: {member.mention} (<code>{user.id}</code>)\n\n"
+        f"{html.escape(note)}"
+    )
+    for admin in sales.config.admin_ids:
+        try:
+            await _reply(
+                lambda text_, **kw: sales.bot.send_message(admin, text_, **kw),
+                sales, head, team_review_keyboard(sales, user.id),
+            )
+        except Exception as exc:
+            logger.warning("Заявку в тиму админу %s не отнёс: %s", admin, exc)
 
 
 # --- реклама в боте ---
@@ -1737,6 +1876,9 @@ def admin_keyboard(sales: "SalesBot") -> dict:
             _button(sales, "user", "Аккаунт логгера", callback_data="a:userbot"),
         ],
         [
+            _button(sales, "users", "Топ тима", callback_data="a:team"),
+        ],
+        [
             _button(sales, "note", "Пост в боте", callback_data="a:post"),
             _button(sales, "user", "Сменить режим", callback_data="view"),
         ],
@@ -2017,6 +2159,182 @@ async def admin_tasks(callback: CallbackQuery, sales: SalesBot) -> None:
     rows.append([_button(sales, "back", "Назад", callback_data="a:menu")])
     await _reply(callback.message.edit_text, sales, head, {"inline_keyboard": rows})
     await callback.answer()
+
+
+@router.callback_query(F.data == "a:team")
+async def admin_team(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Заявки в тиму и те, кто уже работает."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    counts = sales.store.team_count()
+    waiting = sales.store.team_list("review")
+    members = sales.store.team_list("member")
+    head = (
+        f"{badge(sales, 'users')} <b>Топ тима</b>\n\n"
+        f"{badge(sales, 'clock')} Заявок: {counts.get('review', 0)}\n"
+        f"{badge(sales, 'ok')} В тиме: {counts.get('member', 0)}\n"
+        f"{badge(sales, 'warn')} Отклонено: {counts.get('declined', 0)}"
+    )
+    rows = []
+    for member in waiting:
+        rows.append([_button(
+            sales, "grant", f"Заявка: {member.mention}",
+            callback_data=f"a:teamshow:{member.user_id}",
+        )])
+    for member in members:
+        mark = " — не работает" if member.idle_at else ""
+        rows.append([_button(
+            sales, "user", f"{member.mention}{mark}",
+            callback_data=f"a:teamshow:{member.user_id}",
+        )])
+    rows.append([_button(sales, "back", "Назад", callback_data="a:menu")])
+    await _reply(callback.message.edit_text, sales, head, {"inline_keyboard": rows})
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("a:teamshow:"))
+async def admin_team_show(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Карточка человека: заявку — принять, работника — отметить или выгнать."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    user_id = int(callback.data.rsplit(":", 1)[1])
+    member = sales.store.team_member(user_id)
+    if member is None:
+        await callback.answer("Не найден", show_alert=True)
+        return
+
+    head = (
+        f"{badge(sales, 'users')} <b>Топ тима</b>\n"
+        f"{badge(sales, 'user')} {member.mention} (<code>{member.user_id}</code>)\n"
+        f"{badge(sales, 'status')} Статус: {member.status}"
+    )
+    if member.idle_at:
+        head += f"\n{badge(sales, 'warn')} Отмечен как не работающий"
+    head += f"\n\n{html.escape(member.note) or '—'}"
+
+    if member.status == "member":
+        rows = [
+            [_button(sales, "warn", "Не работает", callback_data=f"a:teamidle:{user_id}")],
+            [_button(sales, "revoke", "Исключить", callback_data=f"a:teamno:{user_id}")],
+            [_button(sales, "back", "К тиме", callback_data="a:team")],
+        ]
+    else:
+        rows = team_review_keyboard(sales, user_id)["inline_keyboard"] + [
+            [_button(sales, "back", "К тиме", callback_data="a:team")]
+        ]
+    await _reply(callback.message.edit_text, sales, head, {"inline_keyboard": rows})
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("a:teamok:"))
+async def admin_team_accept(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Принят: шлём ссылку на группу, бота для работы и правило про 2 дня."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    from sales.team import RULE, TEAM_LINK, bot_line
+
+    user_id = int(callback.data.rsplit(":", 1)[1])
+    member = sales.store.team_member(user_id)
+    if member is None:
+        await callback.answer("Не найден", show_alert=True)
+        return
+    if not sales.store.set_team_status(user_id, "member"):
+        await callback.answer("Уже в тиме", show_alert=True)
+        return
+
+    await sales._safe_send(
+        user_id,
+        f"{badge(sales, 'party')} <b>Тебя приняли в топ тиму</b>\n\n"
+        f"{badge(sales, 'link')} Группа работы: {TEAM_LINK}\n"
+        f"{badge(sales, 'gift')} Бот для работы: {html.escape(bot_line())}\n\n"
+        f"{badge(sales, 'warn')} {RULE}",
+        parse_mode="HTML",
+    )
+    await _reply(
+        callback.message.answer, sales,
+        f"{badge(sales, 'ok')} <b>{member.mention} в тиме</b> — ссылку отправил",
+        {"inline_keyboard": [[
+            _button(sales, "back", "К тиме", callback_data="a:team")
+        ]]},
+    )
+    await callback.answer("Принят")
+
+
+@router.callback_query(F.data.startswith("a:teamno:"))
+async def admin_team_decline(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Отказ по заявке или исключение из тимы."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    user_id = int(callback.data.rsplit(":", 1)[1])
+    member = sales.store.team_member(user_id)
+    if member is None:
+        await callback.answer("Не найден", show_alert=True)
+        return
+
+    was_member = member.status == "member"
+    if not sales.store.set_team_status(user_id, "declined"):
+        await callback.answer("Заявка уже закрыта", show_alert=True)
+        return
+
+    await sales._safe_send(
+        user_id,
+        f"{badge(sales, 'warn')} Ты вне тимы — не работал."
+        if was_member else
+        f"{badge(sales, 'warn')} Заявку в тиму не принял. "
+        "Можно подать заново, когда будет что показать.",
+        parse_mode="HTML",
+    )
+    await _reply(
+        callback.message.answer, sales,
+        f"{badge(sales, 'warn')} <b>{member.mention}</b> — "
+        + ("исключён" if was_member else "заявка отклонена"),
+        {"inline_keyboard": [[
+            _button(sales, "back", "К тиме", callback_data="a:team")
+        ]]},
+    )
+    await callback.answer("Готово")
+
+
+@router.callback_query(F.data.startswith("a:teamidle:"))
+async def admin_team_idle(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Отметка «не работает»: человеку уходит предупреждение об исключении."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    from sales.team import IDLE_DAYS
+
+    user_id = int(callback.data.rsplit(":", 1)[1])
+    member = sales.store.team_member(user_id)
+    if member is None or not sales.store.mark_team_idle(user_id):
+        await callback.answer("Он не в тиме", show_alert=True)
+        return
+
+    await sales._safe_send(
+        user_id,
+        f"{badge(sales, 'warn')} <b>Ты не работаешь</b>\n\n"
+        f"{badge(sales, 'clock')} Кто не работает {IDLE_DAYS} дня — "
+        "исключается из тимы. Логгер даётся под работу, а не просто так.\n"
+        f"{badge(sales, 'info')} Возьмись за лоты — и отметку снимут.",
+        parse_mode="HTML",
+    )
+    await _reply(
+        callback.message.answer, sales,
+        f"{badge(sales, 'warn')} <b>{member.mention}</b> отмечен — "
+        f"предупреждение отправил",
+        {"inline_keyboard": [[
+            _button(sales, "back", "К тиме", callback_data="a:team")
+        ]]},
+    )
+    await callback.answer("Отметил")
 
 
 @router.callback_query(F.data.startswith("a:taskshow:"))
@@ -2931,6 +3249,10 @@ async def text_input(message: Message, sales: SalesBot) -> None:
 
     if user_id in sales.awaiting_task:
         await _save_task_proof(message, sales, message.text or raw)
+        return
+
+    if user_id in sales.awaiting_team:
+        await _save_team_note(message, sales, raw)
         return
 
     if user_id in sales.awaiting_ad:
