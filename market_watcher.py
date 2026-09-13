@@ -199,6 +199,10 @@ class MarketWatcher:
         # Сколько лотов этого продавца встретилось за круг: витрина профиля
         # выставленные подарки не показывает, а обход маркета — показывает
         self._lots_by_owner: dict[int, int] = {}
+        # Кого уже показывали за время работы процесса: страховка на случай,
+        # когда база не сохранилась (том не подключён) и история пуста
+        self._shown_owners: set[int] = set()
+        self._shown_nicks: set[str] = set()
         # Оценка шансов по отметкам «Продал» / «Не продал». Пока отметок мало,
         # она пустая и ни на что не влияет
         from scoring import Scorer
@@ -580,12 +584,16 @@ class MarketWatcher:
         # сделок Telegram не отдаёт, но логгер помнит, кого уже показывал.
         # Продавец, чей лот уже уходил в темы, первый раз не продаёт
         seller_id = getattr(owner, "user_id", None) or listing.owner_id
+        nick = seller_username(listing, owner).lower()
         seen_lots, last_result = self.storage.seller_history(seller_id)
-        if not seen_lots:
-            # id продавца витрина отдаёт не всегда — тогда ищем по нику
-            seen_lots = self.storage.seller_seen_by_name(
-                seller_username(listing, owner)
-            )
+        # id витрина отдаёт не всегда, а ник продавец меняет — поэтому считаем
+        # продавца знакомым, если совпало хоть что-то из трёх
+        seen_lots = max(seen_lots, self.storage.seller_seen_by_name(nick))
+        if not seen_lots and (
+            (isinstance(seller_id, int) and seller_id in self._shown_owners)
+            or (nick and nick in self._shown_nicks)
+        ):
+            seen_lots = 1
         if seen_lots and candidates:
             fresh = [p for p in candidates if not p.new_seller]
             if not fresh:
@@ -650,6 +658,11 @@ class MarketWatcher:
             seller_lots=seen_lots,
             seller_result=last_result,
         )
+
+        if isinstance(seller_id, int) and seller_id > 0:
+            self._shown_owners.add(seller_id)
+        if nick:
+            self._shown_nicks.add(nick)
 
         self.storage.save_hit(listing.slug, profile.name)
         self.storage.save_collection_hit(listing.gift_id)

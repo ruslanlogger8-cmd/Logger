@@ -191,6 +191,21 @@ class ProfileRoutingTest(unittest.TestCase):
 
         self.assertEqual([name for name, _ in self.notifier.sent], ["Чёрные"])
 
+    def test_same_owner_never_twice(self) -> None:
+        """Второй лот того же продавца не уходит, даже если база потерялась."""
+        profiles = load_profiles(Path("/nonexistent.json"), json.dumps([
+            {"name": "Новички", "new_seller": True},
+        ]))
+        watcher = self._watcher(profiles)
+
+        asyncio.run(watcher._handle_profiles(_to_listing(raw_gift("C-1", 800, 1), 1)))
+        # Том не подключён — историю стёрло, но продавца процесс помнит
+        self.storage.conn.execute("DELETE FROM lot_signals")
+        self.storage.conn.execute("DELETE FROM listings")
+        asyncio.run(watcher._handle_profiles(_to_listing(raw_gift("C-2", 850, 1), 1)))
+
+        self.assertEqual(len(self.notifier.sent), 1, "второй лот того же продавца")
+
     def test_owner_filter_per_profile(self) -> None:
         profiles = load_profiles(Path("/nonexistent.json"), json.dumps([
             {"name": "Новички", "owner_gifts": [1, 4], "owner_level": [0, 1]},
