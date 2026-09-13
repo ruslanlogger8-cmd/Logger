@@ -297,14 +297,27 @@ def build_keyboard(
 
 
 def claimed_keyboard(claim, emoji: EmojiSet | None = None) -> dict:
-    """Кнопка занятого лота: без ссылки на подарок, только отметка кем занят."""
+    """Кнопки занятого лота: кем занят и «Написать» — для того, кто занял.
+
+    Ник продавца в группе по-прежнему не светится: кнопка только шлёт данные
+    в личку занявшему, остальным она отвечает, что лот уже чужой.
+    """
     from button_style import STYLE
 
     emoji = emoji or EmojiSet(dict(DEFAULT_EMOJI))
     who = getattr(claim, "mention", "") or ""
     text = "Лот занят" + (f" · {who}" if who else "")
-    button = {"text": text, "callback_data": "taken"}
-    return {"inline_keyboard": [[_decorate(button, emoji, "taken", STYLE.taken)]]}
+    rows = [[_decorate(
+        {"text": text, "callback_data": "taken"}, emoji, "taken", STYLE.taken
+    )]]
+
+    slug = getattr(claim, "slug", "")
+    if slug:
+        rows.append([_decorate(
+            {"text": "Написать продавцу", "callback_data": f"write:{slug}"},
+            emoji, "messages", STYLE.active,
+        )])
+    return {"inline_keyboard": rows}
 
 
 def mark_card_taken(

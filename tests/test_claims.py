@@ -43,6 +43,28 @@ class ClaimKeyboardTest(unittest.TestCase):
         self.assertEqual(len(rows[0]), 1, "ника нет — писать некуда")
 
 
+class WriteButtonTest(unittest.TestCase):
+    """Под занятым лотом в группе — кнопка «Написать продавцу»."""
+
+    class _Claim:
+        slug = "Gift-1"
+        mention = "@nastya"
+
+    def test_button_carries_the_slug(self) -> None:
+        from card import claimed_keyboard
+
+        rows = claimed_keyboard(self._Claim())["inline_keyboard"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1][0]["callback_data"], "write:Gift-1")
+
+    def test_seller_nick_is_not_in_the_group(self) -> None:
+        from card import claimed_keyboard
+
+        rows = claimed_keyboard(self._Claim())["inline_keyboard"]
+        text = " ".join(b["text"] for row in rows for b in row)
+        self.assertNotIn("@prodavec", text)
+
+
 class SellerFromCardTest(unittest.TestCase):
     """Ник для кнопки «Написать» берём из карточки, когда база молчит."""
 

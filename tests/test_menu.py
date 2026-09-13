@@ -30,8 +30,17 @@ class MenuKeyboardTest(unittest.TestCase):
 
         self.assertTrue(buttons)
         for button in buttons:
+            if button.get("callback_data") == "team":
+                continue  # тима нарочно зелёная — её должно быть видно
             self.assertEqual(button["style"], "primary", button["text"])
             self.assertTrue(button["icon_custom_emoji_id"], button["text"])
+
+    def test_team_button_stands_out_and_goes_first(self) -> None:
+        payload = tariffs_keyboard(load_tariffs(), None)
+        first = payload["inline_keyboard"][0][0]
+
+        self.assertEqual(first["callback_data"], "team")
+        self.assertEqual(first["style"], "success", "зелёная, а не как все")
 
     def test_admin_keyboard_too(self) -> None:
         payload = admin_keyboard(None)

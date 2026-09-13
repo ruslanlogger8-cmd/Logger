@@ -178,6 +178,36 @@ class SalesBot:
             return False
         return True
 
+    async def send_seller_link(self, user_id: int, slug: str) -> bool:
+        """Данные продавца тому, кто занял лот: текст и кнопка «Написать»."""
+        from card import EmojiSet
+
+        emoji = self.emoji or EmojiSet.load()
+        signals = self._signals(slug) or {}
+        seller = signals.get("seller") or ""
+        template = self.store.get_pitch(user_id)
+
+        from pitch import pitch_block
+
+        text = (
+            f"{emoji.render('gift')} <b>Ваш лот</b>\n\n"
+            f"https://t.me/nft/{slug}\n\n"
+            f"{emoji.render('info')} <b>Что написать продавцу</b> "
+            "<i>(нажми, чтобы скопировать)</i>\n"
+            f"{pitch_block(slug, template)}"
+        )
+        try:
+            await self.bot.send_message(
+                user_id, text, parse_mode="HTML",
+                reply_markup=_as_markup(
+                    claim_keyboard(self, slug, seller=seller, template=template)
+                ),
+            )
+        except Exception as exc:
+            logger.info("Данные по %s не отправил %s: %s", slug, user_id, exc)
+            return False
+        return True
+
     def _signals(self, slug: str) -> dict | None:
         """Признаки лота из базы: из них собираются текст и кнопка на продавца."""
         from storage import Storage
@@ -610,8 +640,19 @@ def claim_keyboard(
     return {"inline_keyboard": [row]}
 
 
+def team_button(sales: "SalesBot") -> dict:
+    """Тима — главное предложение бота, поэтому кнопка зелёная и первая."""
+    from button_style import STYLE
+
+    button = _button(sales, "party", "ТОП ТИМА — вход", callback_data="team")
+    if STYLE.active:
+        button["style"] = STYLE.active
+    return button
+
+
 def tariffs_keyboard(tariffs: list[Tariff], sales: "SalesBot" = None) -> dict:
-    rows = [
+    rows = [[team_button(sales)]]
+    rows += [
         [_button(sales, "star", f"{tariff.name} — {tariff.price_label()}",
                  callback_data=f"buy:{tariff.id}")]
         for tariff in tariffs
@@ -620,7 +661,6 @@ def tariffs_keyboard(tariffs: list[Tariff], sales: "SalesBot" = None) -> dict:
     rows.append([_button(sales, "taken", "VIP-место", callback_data="vip")])
     rows.append([_button(sales, "note", "Мой текст", callback_data="text")])
     rows.append([_button(sales, "grant", "Вход за задание", callback_data="task")])
-    rows.append([_button(sales, "users", "Вход в топ тиму", callback_data="team")])
     rows.append([_button(sales, "messages", "Реклама в боте", callback_data="ads")])
     return {"inline_keyboard": rows}
 
@@ -628,6 +668,7 @@ def tariffs_keyboard(tariffs: list[Tariff], sales: "SalesBot" = None) -> dict:
 def menu_keyboard(sales: "SalesBot") -> dict:
     """Кабинет оплатившего: покупать больше нечего, кнопок продажи нет."""
     return {"inline_keyboard": [
+        [team_button(sales)],
         [_button(sales, "link", "Ссылка для входа", callback_data="join")],
         [
             _button(sales, "clock", "Продлить", callback_data="shop"),
@@ -641,7 +682,6 @@ def menu_keyboard(sales: "SalesBot") -> dict:
             _button(sales, "grant", "Вход за задание", callback_data="task"),
             _button(sales, "messages", "Реклама", callback_data="ads"),
         ],
-        [_button(sales, "users", "Вход в топ тиму", callback_data="team")],
     ]}
 
 
@@ -1570,6 +1610,28 @@ async def already_taken(callback: CallbackQuery, sales: SalesBot) -> None:
     claim = sales.claims.get(_slug_from_text(callback.message))
     who = claim.mention if claim else "другим"
     await callback.answer(f"Лот уже занят: {who}", show_alert=True)
+
+
+@router.callback_query(F.data.startswith("write:"))
+async def write_seller(callback: CallbackQuery, sales: SalesBot) -> None:
+    """«Написать продавцу» под занятым лотом — только для того, кто занял."""
+    slug = callback.data.split(":", 1)[1]
+    claim = sales.claims.get(slug)
+    if claim is None:
+        await callback.answer("Лот свободен — займи его", show_alert=True)
+        return
+    if claim.user_id != callback.from_user.id:
+        await callback.answer(f"Лот занял {claim.mention}", show_alert=True)
+        return
+
+    sent = await sales.send_seller_link(callback.from_user.id, slug)
+    if sent:
+        await callback.answer("Продавец у тебя в личке")
+    else:
+        await callback.answer(
+            f"Напиши мне в личку @{sales.username}, я туда всё пришлю",
+            show_alert=True,
+        )
 
 
 @router.callback_query(F.data.startswith("claim:"))
