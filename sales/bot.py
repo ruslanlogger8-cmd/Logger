@@ -528,6 +528,7 @@ class SalesBot:
             user_id, plan.id, method.lower(), known.username if known else ""
         )
         self.awaiting_ad.add(user_id)
+        self.store.set_pending(user_id, "ad")
 
         emoji = self.emoji or EmojiSet.load()
         await self._safe_send(
@@ -844,7 +845,8 @@ async def go_back(callback: CallbackQuery, sales: SalesBot) -> None:
 
 @router.callback_query(F.data == "menu")
 async def show_menu(callback: CallbackQuery, sales: SalesBot) -> None:
-    """Кабинет: то же, что видно по /start."""
+    """Кабинет: то же, что видно по /start. Начатый диалог здесь и обрывается."""
+    _forget_step(sales, callback.from_user.id)
     text, markup = main_screen(sales, callback.from_user.id)
     await _reply(callback.message.edit_text, sales, text, markup)
     await callback.answer()
@@ -950,6 +952,7 @@ async def ask_days(callback: CallbackQuery, sales: SalesBot) -> None:
     daily = find_tariff(sales.tariffs, "day")
     rate = f" по {daily.price_label(emoji_set(sales))} за день" if daily else ""
     sales.awaiting_days.add(callback.from_user.id)
+    sales.store.set_pending(callback.from_user.id, "days")
     await callback.message.edit_text(
         f"{badge(sales, 'clock')} На сколько дней берёшь?\n\n"
         f"Пришли число от 1 до {MAX_CUSTOM_DAYS}{rate}.\n"
@@ -1081,6 +1084,7 @@ async def task_start(callback: CallbackQuery, sales: SalesBot) -> None:
         return
 
     sales.awaiting_task[callback.from_user.id] = tier.id
+    sales.store.set_pending(callback.from_user.id, "task", tier.id)
     await _reply(
         callback.message.edit_text, sales,
         f"{badge(sales, 'grant')} <b>{html.escape(tier.name)}</b>: "
@@ -1113,6 +1117,7 @@ async def _save_task_proof(
     tier = tier_by_id(sales.awaiting_task.get(user_id, ""))
     if tier is None:
         sales.awaiting_task.pop(user_id, None)
+        sales.store.clear_pending(user_id)
         return
 
     proof = (proof or "").strip()
@@ -1133,6 +1138,7 @@ async def _save_task_proof(
         user_id, tier.id, proof, photo_id, message.from_user.username or ""
     )
     sales.awaiting_task.pop(user_id, None)
+    sales.store.clear_pending(user_id)
 
     await _reply(
         message.answer, sales,
@@ -1167,12 +1173,16 @@ async def _save_task_proof(
 
 @router.message(F.photo)
 async def task_photo(message: Message, sales: SalesBot) -> None:
-    """Скриншот размещения: он же пруф."""
-    if message.from_user.id not in sales.awaiting_task:
+    """Скриншот размещения: он же пруф. Заявке в тиму хватает подписи."""
+    _restore_step(sales, message.from_user.id)
+
+    if message.from_user.id in sales.awaiting_task:
+        await _save_task_proof(
+            message, sales, message.caption or "", message.photo[-1].file_id
+        )
         return
-    await _save_task_proof(
-        message, sales, message.caption or "", message.photo[-1].file_id
-    )
+    if message.from_user.id in sales.awaiting_team:
+        await _save_team_note(message, sales, message.caption or "")
 
 
 # --- топ тима ---
@@ -1227,6 +1237,7 @@ def team_screen(sales: "SalesBot", user_id: int) -> tuple[str, dict]:
 @router.callback_query(F.data == "team")
 async def team_menu(callback: CallbackQuery, sales: SalesBot) -> None:
     sales.awaiting_team.discard(callback.from_user.id)
+    sales.store.clear_pending(callback.from_user.id)
     text, markup = team_screen(sales, callback.from_user.id)
     await _reply(callback.message.edit_text, sales, text, markup)
     await callback.answer()
@@ -1246,6 +1257,7 @@ async def team_apply(callback: CallbackQuery, sales: SalesBot) -> None:
         return
 
     sales.awaiting_team.add(callback.from_user.id)
+    sales.store.set_pending(callback.from_user.id, "team")
     await _reply(
         callback.message.edit_text, sales,
         f"{badge(sales, 'note')} <b>Расскажи о себе одним сообщением</b>\n\n"
@@ -1286,6 +1298,7 @@ async def _save_team_note(message: Message, sales: SalesBot, raw: str) -> None:
     user = message.from_user
     member = sales.store.team_request(user.id, note, user.username or "")
     sales.awaiting_team.discard(user.id)
+    sales.store.clear_pending(user.id)
 
     await _reply(
         message.answer, sales,
@@ -1871,6 +1884,7 @@ def text_screen(sales: "SalesBot", user_id: int) -> tuple[str, dict]:
 async def my_text(callback: CallbackQuery, sales: SalesBot) -> None:
     """Свой текст первого сообщения — у каждого подписчика свой."""
     sales.awaiting_text.discard(callback.from_user.id)
+    sales.store.clear_pending(callback.from_user.id)
     text, markup = text_screen(sales, callback.from_user.id)
     await _reply(callback.message.edit_text, sales, text, markup)
     await callback.answer()
@@ -1879,6 +1893,7 @@ async def my_text(callback: CallbackQuery, sales: SalesBot) -> None:
 @router.callback_query(F.data == "text:edit")
 async def my_text_edit(callback: CallbackQuery, sales: SalesBot) -> None:
     sales.awaiting_text.add(callback.from_user.id)
+    sales.store.set_pending(callback.from_user.id, "pitch")
     await callback.message.edit_text(
         f"{badge(sales, 'note')} <b>Пришли свой текст</b>\n\n"
         f"Где нужна ссылка на подарок — поставь <code>{{link}}</code>.\n"
@@ -1893,6 +1908,7 @@ async def my_text_edit(callback: CallbackQuery, sales: SalesBot) -> None:
 @router.callback_query(F.data == "text:reset")
 async def my_text_reset(callback: CallbackQuery, sales: SalesBot) -> None:
     sales.awaiting_text.discard(callback.from_user.id)
+    sales.store.clear_pending(callback.from_user.id)
     sales.store.clear_pitch(callback.from_user.id)
     text, markup = text_screen(sales, callback.from_user.id)
     await _reply(callback.message.edit_text, sales, text, markup)
@@ -1910,6 +1926,7 @@ async def _save_pitch(message: Message, sales: SalesBot, raw: str) -> None:
         return
 
     sales.awaiting_text.discard(message.from_user.id)
+    sales.store.clear_pending(message.from_user.id)
     sales.store.set_pitch(message.from_user.id, raw)
 
     note = ""
@@ -3638,11 +3655,53 @@ async def revoke(message: Message, sales: SalesBot) -> None:
     )
 
 
+def _forget_step(sales: "SalesBot", user_id: int) -> None:
+    """Человек ушёл в меню — значит отвечать ему больше не на что."""
+    sales.awaiting_team.discard(user_id)
+    sales.awaiting_task.pop(user_id, None)
+    sales.awaiting_text.discard(user_id)
+    sales.awaiting_days.discard(user_id)
+    # Оплаченную рекламу не забываем: место куплено, текст ещё ждём
+    if user_id not in sales.awaiting_ad:
+        sales.store.clear_pending(user_id)
+
+
+def _restore_step(sales: "SalesBot", user_id: int) -> None:
+    """Шаг диалога живёт в памяти, а бот перезапускается. Поднимаем из базы.
+
+    Раньше после перезапуска человек писал заявку, а бот молчал: он уже не
+    помнил, что чего-то ждёт.
+    """
+    if (
+        user_id in sales.awaiting_team
+        or user_id in sales.awaiting_task
+        or user_id in sales.awaiting_ad
+        or user_id in sales.awaiting_text
+        or user_id in sales.awaiting_days
+    ):
+        return
+
+    kind, payload = sales.store.get_pending(user_id)
+    if kind == "team":
+        sales.awaiting_team.add(user_id)
+    elif kind == "task" and payload:
+        sales.awaiting_task[user_id] = payload
+    elif kind == "ad":
+        sales.awaiting_ad.add(user_id)
+    elif kind == "pitch":
+        sales.awaiting_text.add(user_id)
+    elif kind == "days":
+        sales.awaiting_days.add(user_id)
+    if kind:
+        logger.info("Шаг «%s» для %s поднял из базы", kind, user_id)
+
+
 @router.message(F.text & ~F.text.startswith("/"))
 async def text_input(message: Message, sales: SalesBot) -> None:
     """Ввод для диалогов: свой срок у покупателя и данные для админ-панели."""
     user_id = message.from_user.id
     raw = (message.text or "").strip()
+    _restore_step(sales, user_id)
 
     if user_id in sales.pending_login and sales.is_admin(user_id):
         await _login_input(message, sales, raw)
@@ -3665,6 +3724,7 @@ async def text_input(message: Message, sales: SalesBot) -> None:
             return
 
         sales.awaiting_days.discard(user_id)
+        sales.store.clear_pending(user_id)
         await _reply(
             message.answer, sales,
             f"{badge(sales, 'clock')} <b>{html.escape(tariff.name)}</b>\n"
@@ -3709,6 +3769,22 @@ async def text_input(message: Message, sales: SalesBot) -> None:
         logger.info("Номер от админа без начатого входа — начинаю вход")
         sales.pending_login[user_id] = {"step": "phone"}
         await _login_send_code(message, sales, raw)
+        return
+
+    # Оплаченная реклама ждёт текста — принимаем его, даже если шаг потерялся
+    if sales.store.ad_awaiting_text(user_id) is not None:
+        await _save_ad_text(message, sales, message.html_text or raw)
+        return
+
+    # Ничего не ждали — но молчать нельзя: человек решает, что бот сломан
+    if message.chat.type == "private":
+        text, markup = main_screen(sales, user_id)
+        await _reply(
+            message.answer, sales,
+            f"{badge(sales, 'info')} Жми кнопку — так я пойму, что нужно.\n\n"
+            + text,
+            markup,
+        )
 
 
 async def _save_ad_text(message: Message, sales: SalesBot, raw: str) -> None:
@@ -3730,6 +3806,7 @@ async def _save_ad_text(message: Message, sales: SalesBot, raw: str) -> None:
     ad = sales.store.ad_awaiting_text(message.from_user.id)
     if ad is None:
         sales.awaiting_ad.discard(message.from_user.id)
+        sales.store.clear_pending(message.from_user.id)
         await message.answer(
             f"{badge(sales, 'warn')} Оплаченного размещения не нашёл",
             parse_mode="HTML",
@@ -3738,6 +3815,7 @@ async def _save_ad_text(message: Message, sales: SalesBot, raw: str) -> None:
 
     sales.store.set_ad_text(ad.id, text)
     sales.awaiting_ad.discard(message.from_user.id)
+    sales.store.clear_pending(message.from_user.id)
     plan = plan_by_id(ad.plan)
 
     await _reply(

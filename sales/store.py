@@ -71,6 +71,15 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, created_at);
 
+-- Чего ждём от человека: он нажал кнопку и пишет ответ. Раньше это жило
+-- только в памяти, и перезапуск бота превращал ответ в молчание
+CREATE TABLE IF NOT EXISTS pending (
+    user_id    INTEGER PRIMARY KEY,
+    kind       TEXT NOT NULL,              -- team | task | ad | pitch | days
+    payload    TEXT NOT NULL DEFAULT '',   -- уровень задания и прочее
+    created_at TEXT NOT NULL
+);
+
 -- Топ тима: заявка на вход в группу работы, её принимает админ
 CREATE TABLE IF NOT EXISTS team (
     user_id     INTEGER PRIMARY KEY,
@@ -579,6 +588,29 @@ class SalesStore:
             (user_id,),
         ).fetchone()
         return _to_task(row) if row else None
+
+    # --- чего ждём от человека ---
+
+    def set_pending(self, user_id: int, kind: str, payload: str = "") -> None:
+        """Запомнить, что человек сейчас пишет ответ на кнопку."""
+        self.conn.execute(
+            "INSERT INTO pending(user_id, kind, payload, created_at) VALUES (?,?,?,?)"
+            " ON CONFLICT(user_id) DO UPDATE SET kind = excluded.kind,"
+            " payload = excluded.payload, created_at = excluded.created_at",
+            (user_id, kind, payload, _iso(_utcnow())),
+        )
+        self.conn.commit()
+
+    def get_pending(self, user_id: int) -> tuple[str, str]:
+        """(вид, довесок). Пусто — ничего не ждём."""
+        row = self.conn.execute(
+            "SELECT kind, payload FROM pending WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        return (row["kind"], row["payload"]) if row else ("", "")
+
+    def clear_pending(self, user_id: int) -> None:
+        self.conn.execute("DELETE FROM pending WHERE user_id = ?", (user_id,))
+        self.conn.commit()
 
     # --- топ тима ---
 
