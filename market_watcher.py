@@ -184,6 +184,7 @@ class MarketWatcher:
         self.send_queue = send_queue
         self.stats = ScanStats()
         self.last_round: ScanStats | None = None  # итог прошлого круга
+        self.last_round_at = 0.0  # когда круг закончился: monotonic()
         self.sent_total = 0
         self._gift_ids: list[int] = []
         self._retried: set[str] = set()  # слаги, где владелец не отозвался
@@ -294,6 +295,7 @@ class MarketWatcher:
             await asyncio.sleep(self._scan_delay)
 
         self.last_round = self.stats
+        self.last_round_at = monotonic()
         logger.info(
             "Круг (%s коллекций, пауза %.2f сек, флудвейтов %s): %s",
             len(order), self._scan_delay, self._floods, self.stats.line(),

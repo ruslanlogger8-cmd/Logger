@@ -65,6 +65,7 @@ class SalesBot:
         # Кому админ сейчас выдаёт VIP: id админа -> (user_id, ник)
         self.pending_vip: dict[int, tuple[int, str]] = {}
         self.resolver = None  # userbot: только он умеет находить людей по нику
+        self.market = None    # обход маркета: из него берём счётчики для панели
         self.vip_free_topics: set[str] = set()  # темы, которые VIP не забирает
         self.last_backup = ""  # последняя сохранённая выписка подписок
         self.tariffs = load_tariffs(raw_json=config.tariffs_json)
@@ -113,6 +114,10 @@ class SalesBot:
             logger.info(
                 "VIP не забирает темы: %s", ", ".join(sorted(self.vip_free_topics))
             )
+
+    def attach_market(self, market) -> None:
+        """Обход маркета: по его счётчикам панель объясняет, почему логов нет."""
+        self.market = market
 
     def attach_resolver(self, client) -> None:
         """Userbot для поиска по @нику: боту такое Telegram не разрешает."""
@@ -1879,6 +1884,7 @@ def admin_keyboard(sales: "SalesBot") -> dict:
         ],
         [
             _button(sales, "users", "Топ тима", callback_data="a:team"),
+            _button(sales, "diagnose", "Почему нет логов", callback_data="a:why"),
         ],
         [
             _button(sales, "note", "Пост в боте", callback_data="a:post"),
@@ -2393,6 +2399,75 @@ async def admin_userbot(callback: CallbackQuery, sales: SalesBot) -> None:
     )
     await _reply(
         callback.message.edit_text, sales, "\n".join(lines), userbot_keyboard(sales)
+    )
+    await callback.answer()
+
+
+WHY_NAMES = {
+    "seen": "лотов просмотрено",
+    "known": "уже знаем",
+    "ton": "за TON",
+    "filtered": "мимо фильтров темы",
+    "floor": "по цене и флору",
+    "owner": "по продавцу",
+    "no_username": "без ника",
+    "repeats": "повторы",
+    "retry": "отложено",
+    "sent": "отправлено",
+}
+
+
+@router.callback_query(F.data == "a:why")
+async def admin_why(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Где обход теряет лоты: счётчики прошлого круга без лазанья в логи."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    market = sales.market
+    if market is None:
+        await _reply(
+            callback.message.edit_text, sales,
+            f"{badge(sales, 'warn')} <b>Почему нет логов</b>\n\n"
+            f"{badge(sales, 'info')} Обход маркета не запущен — значит нет "
+            "живой сессии. Войди в аккаунт логгера: /session",
+            admin_keyboard(sales),
+        )
+        await callback.answer()
+        return
+
+    stats = market.last_round or market.stats
+    lines = [f"{badge(sales, 'diagnose')} <b>Почему нет логов</b>\n"]
+
+    from time import monotonic
+
+    if getattr(market, "last_round_at", 0):
+        mins = (monotonic() - market.last_round_at) / 60
+        lines.append(f"{badge(sales, 'clock')} Последний круг: {mins:.0f} мин назад")
+    else:
+        lines.append(f"{badge(sales, 'clock')} Первый круг ещё идёт")
+    lines.append("")
+
+    for key, name in WHY_NAMES.items():
+        value = getattr(stats, key, 0)
+        if value:
+            lines.append(f"{badge(sales, 'ok' if key == 'sent' else 'info')} "
+                         f"{name}: <b>{value}</b>")
+
+    reasons = stats.reasons_line()
+    if reasons:
+        lines.append("")
+        lines.append(f"{badge(sales, 'warn')} Продавцы отсеялись: {html.escape(reasons)}")
+
+    if not stats.sent:
+        lines.append("")
+        lines.append(
+            f"{badge(sales, 'note')} Отправлено ноль: смотри, на какой строке "
+            "лоты кончились — это и есть фильтр, который душит поток."
+        )
+
+    await _reply(
+        callback.message.edit_text, sales, "\n".join(lines), admin_keyboard(sales)
     )
     await callback.answer()
 

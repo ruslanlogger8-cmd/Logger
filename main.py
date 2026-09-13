@@ -219,6 +219,9 @@ async def run() -> None:
                 # Искать людей по @нику умеет только userbot — боту Telegram
                 # такого не даёт
                 sales.attach_resolver(userbot)
+            if config.market_mode and userbot is not None:
+                # Счётчики обхода: по ним в панели видно, почему логов нет
+                sales.attach_market(market)
             tasks.append(sales.run())
 
         try:
