@@ -6,8 +6,9 @@ import os
 # Ссылка на группу работы. Меняется через TEAM_LINK, чтобы не трогать код
 TEAM_LINK = os.environ.get("TEAM_LINK", "").strip() or "https://t.me/+9cYsWpZxjScxZWNi"
 
-# Бот для работы: ник дадут позже, до тех пор в тексте стоит прочерк
-TEAM_BOT = os.environ.get("TEAM_BOT", "").strip().lstrip("@")
+# Бот для работы: панель работника тимы. Токен живёт только в переменных
+# хостинга (TEAM_BOT_TOKEN), в коде — один ник
+TEAM_BOT = os.environ.get("TEAM_BOT", "").strip().lstrip("@") or "Mahiavskkbot"
 
 # Сколько дней можно не работать, прежде чем вылететь из тимы
 IDLE_DAYS = 2
