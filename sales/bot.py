@@ -1732,7 +1732,10 @@ def admin_keyboard(sales: "SalesBot") -> dict:
             _button(sales, "messages", "Рассылка", callback_data="a:cast"),
             _button(sales, "star", "Реклама", callback_data="a:ads"),
         ],
-        [_button(sales, "grant", "Задания", callback_data="a:tasks")],
+        [
+            _button(sales, "grant", "Задания", callback_data="a:tasks"),
+            _button(sales, "user", "Аккаунт логгера", callback_data="a:userbot"),
+        ],
         [
             _button(sales, "note", "Пост в боте", callback_data="a:post"),
             _button(sales, "user", "Сменить режим", callback_data="view"),
@@ -1934,6 +1937,56 @@ def ad_review_keyboard(sales: "SalesBot", ad_id: int) -> dict:
         _button(sales, "ok", "Опубликовать", callback_data=f"a:adok:{ad_id}"),
         _button(sales, "revoke", "Отклонить", callback_data=f"a:adno:{ad_id}"),
     ]]}
+
+
+@router.callback_query(F.data == "a:userbot")
+async def admin_userbot(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Что сейчас с аккаунтом логгера — чтобы не заходить в него самому.
+
+    Каждый вход в аккаунт со стороны Telegram выглядит подозрительно и однажды
+    кончается отозванной сессией. Поэтому всё нужное показываем здесь.
+    """
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    client = sales.resolver
+    if client is None:
+        await _reply(
+            callback.message.edit_text, sales,
+            f"{badge(sales, 'warn')} <b>Аккаунт логгера</b>\n\n"
+            "Userbot не подключён — смотреть нечего.",
+            admin_keyboard(sales),
+        )
+        await callback.answer()
+        return
+
+    lines = [f"{badge(sales, 'user')} <b>Аккаунт логгера</b>\n"]
+    try:
+        me = await client.get_me()
+        nick = f"@{me.username}" if me.username else str(me.id)
+        lines.append(f"{badge(sales, 'ok')} {html.escape(nick)} — на связи")
+        lines.append(f"{badge(sales, 'info')} id: <code>{me.id}</code>")
+        if getattr(me, "premium", False):
+            lines.append(f"{badge(sales, 'star')} Premium: есть")
+    except Exception as exc:
+        lines.append(f"{badge(sales, 'warn')} Не отвечает: {html.escape(str(exc))}")
+        lines.append("")
+        lines.append(
+            f"{badge(sales, 'note')} Если сессия отозвана — логгер сам "
+            "перезапустится и возьмёт запасную строку из SESSION_STRING."
+        )
+
+    lines.append("")
+    lines.append(
+        f"{badge(sales, 'info')} Заходить в этот аккаунт не нужно: каждый вход "
+        "Telegram считает новым устройством, и однажды это кончается "
+        "отозванной сессией."
+    )
+    await _reply(
+        callback.message.edit_text, sales, "\n".join(lines), admin_keyboard(sales)
+    )
+    await callback.answer()
 
 
 @router.callback_query(F.data == "a:tasks")
