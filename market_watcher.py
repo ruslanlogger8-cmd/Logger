@@ -28,6 +28,9 @@ FULL_EVERY = 8       # каждый восьмой круг — полный, о
 # Столько часов один и тот же подарок в тему не повторяется. Сутки оказались
 # перебором: ходовых подарков на маркете десяток, и лента почти вставала
 GIFT_REPEAT = 3
+
+# Дольше этого круг идти не должен: значит обход душат флудвейты
+SLOW_ROUND_MINUTES = 60
 # Столько обрывов подряд — и круг прерываем: дальше идти бессмысленно, связь
 # сначала надо вернуть, а сто строк «disconnected» в логе ничему не помогают
 BROKEN_LIMIT = 3
@@ -184,7 +187,10 @@ class MarketWatcher:
         self.send_queue = send_queue
         self.stats = ScanStats()
         self.last_round: ScanStats | None = None  # итог прошлого круга
-        self.last_round_at = 0.0  # когда круг закончился: monotonic()
+        self.last_round_at = 0.0   # когда круг закончился: monotonic()
+        self.round_started_at = 0.0  # когда начался тот, что идёт сейчас
+        self.round_done = 0          # сколько коллекций уже обошли
+        self.round_total = 0         # сколько их в этом круге
         self.sent_total = 0
         self._gift_ids: list[int] = []
         self._retried: set[str] = set()  # слаги, где владелец не отозвался
@@ -270,6 +276,10 @@ class MarketWatcher:
         order = self._scan_order()
         self._floods = 0
         broken = 0
+        self.round_started_at = monotonic()
+        self.round_done = 0
+        self.round_total = len(order)
+        slow_told = False
         if not await self._ensure_connected():
             raise RuntimeError("нет связи с Telegram")
 
@@ -293,9 +303,19 @@ class MarketWatcher:
                         ) from exc
                     continue
                 logger.warning("Маркет %s сорвался: %s", gift_id, exc)
+            self.round_done = index
             # Круг идёт минутами — показываем, что обход не завис
             if index % PROGRESS_EVERY == 0:
                 logger.info("Обход %s/%s: %s", index, len(order), self.stats.line())
+            # Час на круг — это уже не «медленно», а флудвейты душат обход
+            spent = (monotonic() - self.round_started_at) / 60
+            if spent > SLOW_ROUND_MINUTES and not slow_told:
+                slow_told = True
+                logger.warning(
+                    "Круг идёт %.0f мин: пройдено %s из %s, флудвейтов %s, "
+                    "пауза %.2f сек", spent, index, len(order), self._floods,
+                    self._scan_delay,
+                )
             await asyncio.sleep(self._scan_delay)
 
         self.last_round = self.stats

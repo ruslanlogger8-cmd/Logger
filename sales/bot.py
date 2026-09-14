@@ -2546,9 +2546,25 @@ async def admin_why(callback: CallbackQuery, sales: SalesBot) -> None:
 
     if getattr(market, "last_round_at", 0):
         mins = (monotonic() - market.last_round_at) / 60
-        lines.append(f"{badge(sales, 'clock')} Последний круг: {mins:.0f} мин назад")
-    else:
-        lines.append(f"{badge(sales, 'clock')} Первый круг ещё идёт")
+        lines.append(f"{badge(sales, 'clock')} Прошлый круг кончился: {mins:.0f} мин назад")
+
+    started = getattr(market, "round_started_at", 0)
+    if started:
+        going = (monotonic() - started) / 60
+        lines.append(
+            f"{badge(sales, 'search')} Сейчас идёт круг: коллекций "
+            f"{market.round_done} из {market.round_total}, {going:.0f} мин"
+        )
+    floods = getattr(market, "_floods", 0)
+    lines.append(
+        f"{badge(sales, 'queue')} Флудвейтов за круг: {floods}, "
+        f"пауза {getattr(market, '_scan_delay', 0):.2f} сек"
+    )
+    if floods:
+        lines.append(
+            f"{badge(sales, 'warn')} Telegram придерживает запросы — круг идёт "
+            "дольше, логи реже. Это не поломка, само разойдётся."
+        )
     lines.append("")
 
     for key, name in WHY_NAMES.items():
