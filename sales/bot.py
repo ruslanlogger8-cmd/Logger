@@ -1178,6 +1178,9 @@ async def _save_task_proof(
 @router.message(F.photo)
 async def task_photo(message: Message, sales: SalesBot) -> None:
     """Скриншот размещения: он же пруф. Заявке в тиму хватает подписи."""
+    _remember_message(
+        sales, message, message.caption or "", message.photo[-1].file_id
+    )
     _restore_step(sales, message.from_user.id)
 
     if message.from_user.id in sales.awaiting_task:
@@ -2678,9 +2681,136 @@ async def admin_team(callback: CallbackQuery, sales: SalesBot) -> None:
             sales, "user", f"{member.mention}{mark}",
             callback_data=f"a:teamshow:{member.user_id}",
         )])
+    rows.append([_button(
+        sales, "messages", "Кто писал боту", callback_data="a:inbox"
+    )])
     rows.append([_button(sales, "back", "Назад", callback_data="a:menu")])
     await _reply(callback.message.edit_text, sales, head, {"inline_keyboard": rows})
     await callback.answer()
+
+
+# Слова, по которым видно: человек просился в тиму
+TEAM_WORDS = ("тим", "заявк", "работ", "хочу", "прим", "вступ")
+
+
+def _wants_team(text: str) -> bool:
+    """Похоже ли сообщение на заявку — такие в списке помечаем."""
+    lowered = (text or "").lower()
+    return any(word in lowered for word in TEAM_WORDS)
+
+
+@router.callback_query(F.data == "a:inbox")
+async def admin_inbox(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Кто писал боту: из этого списка человека можно сразу взять в тиму."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    people = sales.store.inbox_people(limit=40)
+    head = (
+        f"{badge(sales, 'messages')} <b>Кто писал боту</b>\n\n"
+        f"{badge(sales, 'note')} Сообщений всего: {sales.store.inbox_count()}\n"
+        f"{badge(sales, 'info')} Жми человека — увидишь, что он писал, "
+        "и сможешь взять его в тиму."
+    )
+    if not people:
+        head += (
+            f"\n\n{badge(sales, 'warn')} Пока пусто. Переписку логгер помнит "
+            "с этого обновления: то, что писали раньше, Telegram боту уже "
+            "не отдаст."
+        )
+
+    rows = []
+    for person in people:
+        who = f"@{person['username']}" if person["username"] else (
+            person["name"] or str(person["user_id"])
+        )
+        # Просился в тиму — такого показываем значком «заявка»
+        key = "grant" if _wants_team(person["text"]) else "user"
+        rows.append([_button(
+            sales, key, f"{who} — {person['n']} сообщ.",
+            callback_data=f"a:inboxshow:{person['user_id']}",
+        )])
+    rows.append([_button(sales, "back", "К тиме", callback_data="a:team")])
+    await _reply(callback.message.edit_text, sales, head, {"inline_keyboard": rows})
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("a:inboxshow:"))
+async def admin_inbox_show(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Вся переписка с человеком и кнопка «Взять в тиму»."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    user_id = int(callback.data.rsplit(":", 1)[1])
+    messages = sales.store.inbox_of(user_id, limit=15)
+    known = sales.store.known_user(user_id)
+    who = f"@{known.username}" if known and known.username else str(user_id)
+
+    lines = [
+        f"{badge(sales, 'user')} <b>{html.escape(who)}</b> "
+        f"(<code>{user_id}</code>)\n"
+    ]
+    member = sales.store.team_member(user_id)
+    if member is not None:
+        lines.append(f"{badge(sales, 'status')} В тиме: {member.status}\n")
+    for row in reversed(messages):
+        stamp = (row["created_at"] or "")[11:16]
+        body = html.escape(row["text"]) or "<i>фото</i>"
+        lines.append(f"{badge(sales, 'note')} {stamp} — {body}")
+    if not messages:
+        lines.append(f"{badge(sales, 'warn')} Сообщений не сохранилось")
+
+    rows = []
+    if member is None or member.status != "member":
+        rows.append([_button(
+            sales, "ok", "Взять в тиму", callback_data=f"a:teamadd:{user_id}"
+        )])
+    rows.append([_button(sales, "messages", "К переписке", callback_data="a:inbox")])
+    rows.append([_button(sales, "back", "К тиме", callback_data="a:team")])
+    await _reply(
+        callback.message.edit_text, sales, "\n".join(lines),
+        {"inline_keyboard": rows},
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("a:teamadd:"))
+async def admin_team_add(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Взять человека в тиму без заявки: он просил, а заявка не сохранилась."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    from sales.team import RULE, TEAM_LINK, bot_line
+
+    user_id = int(callback.data.rsplit(":", 1)[1])
+    known = sales.store.known_user(user_id)
+    sales.store.team_request(
+        user_id, "взят вручную", known.username if known else ""
+    )
+    sales.store.set_team_status(user_id, "member")
+
+    await sales._safe_send(
+        user_id,
+        f"{badge(sales, 'party')} <b>Тебя приняли в топ тиму</b>\n\n"
+        f"{badge(sales, 'link')} Группа работы: {TEAM_LINK}\n"
+        f"{badge(sales, 'gift')} Бот для работы: {html.escape(bot_line())}\n\n"
+        f"{badge(sales, 'warn')} {RULE}",
+        parse_mode="HTML",
+    )
+    who = f"@{known.username}" if known and known.username else str(user_id)
+    await _reply(
+        callback.message.edit_text, sales,
+        f"{badge(sales, 'ok')} <b>{html.escape(who)} в тиме</b>\n"
+        f"{badge(sales, 'link')} Ссылку и бота отправил ему в личку",
+        {"inline_keyboard": [
+            [_button(sales, "messages", "К переписке", callback_data="a:inbox")],
+            [_button(sales, "back", "К тиме", callback_data="a:team")],
+        ]},
+    )
+    await callback.answer("Принят")
 
 
 @router.callback_query(F.data.startswith("a:teamshow:"))
@@ -3728,6 +3858,31 @@ async def revoke(message: Message, sales: SalesBot) -> None:
     )
 
 
+def _remember_message(
+    sales: "SalesBot", message: Message, text: str, photo_id: str = ""
+) -> None:
+    """Всё, что пишут боту в личку, ложится в базу.
+
+    Раньше сообщение без начатого шага просто пропадало, и вместе с ним
+    пропадали заявки: человек написал, а у хозяина бота ни следа.
+    """
+    if getattr(message.chat, "type", "private") != "private":
+        return
+
+    user = message.from_user
+    try:
+        sales.store.remember(
+            user.id, user.username or "",
+            " ".join(filter(None, [user.first_name, user.last_name])),
+        )
+        sales.store.save_message(
+            user.id, text, photo_id, user.username or "",
+            " ".join(filter(None, [user.first_name, user.last_name])),
+        )
+    except Exception as exc:  # память не должна мешать ответу
+        logger.warning("Сообщение от %s не запомнил: %s", user.id, exc)
+
+
 def _forget_step(sales: "SalesBot", user_id: int) -> None:
     """Человек ушёл в меню — значит отвечать ему больше не на что."""
     sales.awaiting_team.discard(user_id)
@@ -3774,6 +3929,7 @@ async def text_input(message: Message, sales: SalesBot) -> None:
     """Ввод для диалогов: свой срок у покупателя и данные для админ-панели."""
     user_id = message.from_user.id
     raw = (message.text or "").strip()
+    _remember_message(sales, message, raw)
     _restore_step(sales, user_id)
 
     if user_id in sales.pending_login and sales.is_admin(user_id):

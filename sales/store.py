@@ -71,6 +71,20 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, created_at);
 
+-- Всё, что писали боту в личку: логгер больше ничего не забывает. Раньше
+-- сообщение без начатого шага просто пропадало — вместе с заявками
+CREATE TABLE IF NOT EXISTS inbox (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    username   TEXT NOT NULL DEFAULT '',
+    name       TEXT NOT NULL DEFAULT '',
+    text       TEXT NOT NULL DEFAULT '',
+    photo_id   TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_inbox_user ON inbox(user_id, created_at);
+
 -- Чего ждём от человека: он нажал кнопку и пишет ответ. Раньше это жило
 -- только в памяти, и перезапуск бота превращал ответ в молчание
 CREATE TABLE IF NOT EXISTS pending (
@@ -603,6 +617,50 @@ class SalesStore:
             (user_id,),
         ).fetchone()
         return _to_task(row) if row else None
+
+    # --- переписка: всё, что писали боту ---
+
+    def save_message(
+        self, user_id: int, text: str, photo_id: str = "",
+        username: str = "", name: str = "",
+    ) -> None:
+        """Каждое личное сообщение боту. По ним видно, кто чего просил."""
+        self.conn.execute(
+            "INSERT INTO inbox(user_id, username, name, text, photo_id, created_at)"
+            " VALUES (?,?,?,?,?,?)",
+            (user_id, username or "", name or "", (text or "")[:2000], photo_id,
+             _iso(_utcnow())),
+        )
+        self.conn.commit()
+
+    def inbox(self, limit: int = 30) -> list[dict]:
+        """Последние сообщения боту, свежие первыми."""
+        rows = self.conn.execute(
+            "SELECT * FROM inbox ORDER BY created_at DESC, id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def inbox_of(self, user_id: int, limit: int = 20) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM inbox WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+            (user_id, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def inbox_people(self, limit: int = 50) -> list[dict]:
+        """Кто писал боту: по одной строке на человека, с последним текстом."""
+        rows = self.conn.execute(
+            "SELECT user_id, username, name, text, MAX(created_at) AS at,"
+            " COUNT(*) AS n FROM inbox GROUP BY user_id"
+            " ORDER BY at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def inbox_count(self) -> int:
+        row = self.conn.execute("SELECT COUNT(*) AS n FROM inbox").fetchone()
+        return row["n"] if row else 0
 
     # --- чего ждём от человека ---
 
