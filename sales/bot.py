@@ -53,9 +53,9 @@ class SalesBot:
         # Кто выполняет задание: id -> выбранный уровень (task:week и прочие)
         self.awaiting_task: dict[int, str] = {}
         # Админ набирает рассылку: id админа -> текст, ждущий подтверждения
-        self.pending_cast: dict[int, str] = {}
+        self.pending_cast: dict[int, tuple[str, str]] = {}
         # Админ набирает пост в группу: id админа -> текст
-        self.pending_post: dict[int, str] = {}
+        self.pending_post: dict[int, tuple[str, str]] = {}
         # Каким себя видит админ: admin | user (подписчик) | guest (без подписки).
         # Нужно, чтобы хозяин бота посмотрел на меню глазами покупателя
         self.admin_view: dict[int, str] = {}
@@ -536,8 +536,9 @@ class SalesBot:
             f"{emoji.render('party')} <b>Оплата получена</b> ({method})\n\n"
             f"{emoji.render('messages')} Размещение: <b>{html.escape(plan.name)}</b>, "
             f"{plan.term}\n\n"
-            f"{emoji.render('note')} Пришли текст рекламы одним сообщением "
-            f"(до {MAX_AD_LEN} символов). Ссылки и эмодзи можно.",
+            f"{emoji.render('note')} Пришли пост одним сообщением "
+            f"(до {MAX_AD_LEN} символов). Можно картинку с подписью, "
+            "ссылки и эмодзи.",
             parse_mode="HTML",
         )
         logger.info("Реклама %s оплачена: %s (%s)", ad.id, plan.id, method)
@@ -552,7 +553,10 @@ class SalesBot:
         from sales.ads import plan_by_id
 
         plan = plan_by_id(ad.plan)
-        return await broadcast(self, ad.text, pin=bool(plan and plan.pin))
+        return await broadcast(
+            self, ad.text, pin=bool(plan and plan.pin),
+            photo_id=getattr(ad, "photo_id", ""),
+        )
 
     def notify_admins(self, text: str) -> None:
         for admin in self.config.admin_ids:
@@ -1183,6 +1187,31 @@ async def task_photo(message: Message, sales: SalesBot) -> None:
         return
     if message.from_user.id in sales.awaiting_team:
         await _save_team_note(message, sales, message.caption or "")
+        return
+    if sales.is_admin(message.from_user.id):
+        action = sales.awaiting_admin.get(message.from_user.id)
+        if action == "cast":
+            await _preview_cast(
+                message, sales, message.html_text or message.caption or "",
+                message.photo[-1].file_id,
+            )
+            return
+        if action == "post":
+            await _preview_post(
+                message, sales, message.html_text or message.caption or "",
+                message.photo[-1].file_id,
+            )
+            return
+
+    # Реклама с картинкой: подпись — текст поста
+    if (
+        message.from_user.id in sales.awaiting_ad
+        or sales.store.ad_awaiting_text(message.from_user.id) is not None
+    ):
+        await _save_ad_text(
+            message, sales, message.html_text or message.caption or "",
+            message.photo[-1].file_id,
+        )
 
 
 # --- топ тима ---
@@ -1333,8 +1362,8 @@ def ads_pitch(sales: "SalesBot") -> str:
         f"{badge(sales, 'messages')} <b>Реклама в боте</b>\n\n"
         f"{badge(sales, 'users')} Твой пост уйдёт в личку каждому, кто "
         "пользуется логгером, — там его прочитают, а не пролистают.\n"
-        f"{badge(sales, 'ok')} Текст, ссылки и эмодзи — как пришлёшь, "
-        "так и опубликуем.\n"
+        f"{badge(sales, 'ok')} Картинка с текстом, ссылки и эмодзи — как "
+        "пришлёшь, так и опубликуем.\n"
         f"{badge(sales, 'clock')} Публикуем после проверки, обычно в течение часа.\n\n"
         f"{badge(sales, 'price')} Выбери размещение:"
     )
@@ -2944,14 +2973,22 @@ async def admin_ad_show(callback: CallbackQuery, sales: SalesBot) -> None:
         return
 
     plan = plan_by_id(ad.plan)
-    await _reply(
-        callback.message.edit_text, sales,
+    head = (
         f"{badge(sales, 'messages')} <b>Реклама #{ad.id}</b>\n"
         f"{badge(sales, 'user')} От: {ad.mention}\n"
         f"{badge(sales, 'price')} {plan.name if plan else ad.plan}"
-        f" ({plan.term if plan else '—'})\n\n{ad.text}",
-        ad_review_keyboard(sales, ad.id),
+        f" ({plan.term if plan else '—'})\n\n{ad.text}"
     )
+    if getattr(ad, "photo_id", ""):
+        await callback.message.answer_photo(
+            ad.photo_id, caption=head, parse_mode="HTML",
+            reply_markup=_as_markup(ad_review_keyboard(sales, ad.id)),
+        )
+    else:
+        await _reply(
+            callback.message.edit_text, sales, head,
+            ad_review_keyboard(sales, ad.id),
+        )
     await callback.answer()
 
 
@@ -3029,8 +3066,8 @@ async def admin_post(callback: CallbackQuery, sales: SalesBot) -> None:
     await _reply(
         callback.message.edit_text, sales,
         f"{badge(sales, 'note')} <b>Своя реклама</b>\n\n"
-        f"{badge(sales, 'info')} Пришли текст одним сообщением — покажу и спрошу, "
-        "куда отправить: всем в личку, с закрепом или в группу.\n"
+        f"{badge(sales, 'info')} Пришли текст или картинку с подписью — покажу и "
+        "спрошу, куда отправить: всем в личку, с закрепом или в группу.\n"
         f"{badge(sales, 'ok')} Тебе это бесплатно.",
         {"inline_keyboard": [[
             _button(sales, "back", "Отмена", callback_data="a:menu")
@@ -3045,8 +3082,8 @@ async def admin_post_send(callback: CallbackQuery, sales: SalesBot) -> None:
         await callback.answer()
         return
 
-    text = sales.pending_post.pop(callback.from_user.id, "")
-    if not text:
+    text, photo_id = sales.pending_post.pop(callback.from_user.id, ("", ""))
+    if not text and not photo_id:
         await callback.answer("Текст потерялся, набери заново", show_alert=True)
         return
 
@@ -3054,9 +3091,14 @@ async def admin_post_send(callback: CallbackQuery, sales: SalesBot) -> None:
 
     if where == "chat":
         try:
-            await sales.bot.send_message(
-                sales.config.chat_id, text, parse_mode="HTML"
-            )
+            if photo_id:
+                await sales.bot.send_photo(
+                    sales.config.chat_id, photo_id, caption=text, parse_mode="HTML"
+                )
+            else:
+                await sales.bot.send_message(
+                    sales.config.chat_id, text, parse_mode="HTML"
+                )
         except Exception as exc:
             logger.warning("Пост в группу не ушёл: %s", exc)
             await callback.answer("Не смог опубликовать, смотри логи", show_alert=True)
@@ -3071,7 +3113,9 @@ async def admin_post_send(callback: CallbackQuery, sales: SalesBot) -> None:
         return
 
     await callback.answer("Рассылаю")
-    delivered, failed = await broadcast(sales, text, pin=where == "botpin")
+    delivered, failed = await broadcast(
+        sales, text, pin=where == "botpin", photo_id=photo_id
+    )
     await _reply(
         callback.message.edit_text, sales,
         f"{badge(sales, 'ok')} <b>Пост ушёл всем в боте</b>\n\n"
@@ -3094,8 +3138,8 @@ async def admin_cast(callback: CallbackQuery, sales: SalesBot) -> None:
         callback.message.edit_text, sales,
         f"{badge(sales, 'messages')} <b>Рассылка</b>\n\n"
         f"{badge(sales, 'users')} Получателей: <b>{people}</b>\n"
-        f"{badge(sales, 'note')} Пришли текст одним сообщением — покажу, "
-        "как он будет выглядеть, и спрошу подтверждение.",
+        f"{badge(sales, 'note')} Пришли текст или картинку с подписью — покажу, "
+        "как это будет выглядеть, и спрошу подтверждение.",
         {"inline_keyboard": [[
             _button(sales, "back", "Отмена", callback_data="a:menu")
         ]]},
@@ -3109,13 +3153,13 @@ async def admin_cast_send(callback: CallbackQuery, sales: SalesBot) -> None:
         await callback.answer()
         return
 
-    text = sales.pending_cast.pop(callback.from_user.id, "")
-    if not text:
+    text, photo_id = sales.pending_cast.pop(callback.from_user.id, ("", ""))
+    if not text and not photo_id:
         await callback.answer("Текст потерялся, набери заново", show_alert=True)
         return
 
     await callback.answer("Рассылаю")
-    sent, failed = await broadcast(sales, text)
+    sent, failed = await broadcast(sales, text, photo_id=photo_id)
     await _reply(
         callback.message.edit_text, sales,
         f"{badge(sales, 'ok')} <b>Рассылка ушла</b>\n\n"
@@ -3125,12 +3169,25 @@ async def admin_cast_send(callback: CallbackQuery, sales: SalesBot) -> None:
     )
 
 
-async def broadcast(sales: "SalesBot", text: str, pin: bool = False) -> tuple[int, int]:
-    """Шлём всем, кто писал боту. Заблокировавшие — просто не в счёт."""
+async def broadcast(
+    sales: "SalesBot", text: str, pin: bool = False, photo_id: str = ""
+) -> tuple[int, int]:
+    """Шлём всем, кто писал боту. Заблокировавшие — просто не в счёт.
+
+    С картинкой пост уходит фотографией, а текст становится подписью: так его
+    видно целиком, без отдельного сообщения под картинкой.
+    """
     sent = failed = 0
     for user_id in sales.store.all_user_ids():
         try:
-            message = await sales.bot.send_message(user_id, text, parse_mode="HTML")
+            if photo_id:
+                message = await sales.bot.send_photo(
+                    user_id, photo_id, caption=text, parse_mode="HTML"
+                )
+            else:
+                message = await sales.bot.send_message(
+                    user_id, text, parse_mode="HTML"
+                )
             sent += 1
             if pin:
                 try:
@@ -3803,13 +3860,18 @@ async def text_input(message: Message, sales: SalesBot) -> None:
         )
 
 
-async def _save_ad_text(message: Message, sales: SalesBot, raw: str) -> None:
-    """Текст рекламы принят — уходит админу на проверку."""
+async def _save_ad_text(
+    message: Message, sales: SalesBot, raw: str, photo_id: str = ""
+) -> None:
+    """Текст рекламы (и картинка) принят — уходит админу на проверку."""
     from sales.ads import MAX_AD_LEN, plan_by_id
 
     text = (raw or "").strip()
-    if not text:
-        await message.answer(f"{badge(sales, 'warn')} Пустой текст", parse_mode="HTML")
+    if not text and not photo_id:
+        await message.answer(
+            f"{badge(sales, 'warn')} Пустой пост: нужен текст или картинка",
+            parse_mode="HTML",
+        )
         return
     if len(text) > MAX_AD_LEN:
         await message.answer(
@@ -3829,46 +3891,60 @@ async def _save_ad_text(message: Message, sales: SalesBot, raw: str) -> None:
         )
         return
 
-    sales.store.set_ad_text(ad.id, text)
+    sales.store.set_ad_text(ad.id, text, photo_id)
     sales.awaiting_ad.discard(message.from_user.id)
     sales.store.clear_pending(message.from_user.id)
     plan = plan_by_id(ad.plan)
 
     await _reply(
         message.answer, sales,
-        f"{badge(sales, 'ok')} <b>Текст принят</b>\n\n"
+        f"{badge(sales, 'ok')} <b>Пост принят</b>"
+        + (f" {badge(sales, 'gift')} с картинкой" if photo_id else "")
+        + "\n\n"
         f"{badge(sales, 'clock')} Отправил на проверку — опубликуем и напишем тебе.",
         {"inline_keyboard": [[
             _button(sales, "back", "В меню", callback_data="menu")
         ]]},
     )
 
+    head = (
+        f"{badge(sales, 'messages')} <b>Реклама на проверку</b> #{ad.id}\n"
+        f"{badge(sales, 'user')} От: {ad.mention}\n"
+        f"{badge(sales, 'price')} {plan.name if plan else ad.plan}"
+        f" ({plan.term if plan else '—'})\n\n{text}"
+    )
     for admin in sales.config.admin_ids:
         try:
+            if photo_id:
+                await sales.bot.send_photo(
+                    admin, photo_id, caption=head, parse_mode="HTML",
+                    reply_markup=_as_markup(ad_review_keyboard(sales, ad.id)),
+                )
+                continue
             await _reply(
                 lambda text_, **kw: sales.bot.send_message(admin, text_, **kw), sales,
-                f"{badge(sales, 'messages')} <b>Реклама на проверку</b> #{ad.id}\n"
-                f"{badge(sales, 'user')} От: {ad.mention}\n"
-                f"{badge(sales, 'price')} {plan.name if plan else ad.plan}"
-                f" ({plan.term if plan else '—'})\n\n{text}",
-                ad_review_keyboard(sales, ad.id),
+                head, ad_review_keyboard(sales, ad.id),
             )
         except Exception as exc:
             logger.warning("Рекламу %s админу %s не отнёс: %s", ad.id, admin, exc)
 
 
-async def _preview_post(message: Message, sales: SalesBot, raw: str) -> None:
+async def _preview_post(
+    message: Message, sales: SalesBot, raw: str, photo_id: str = ""
+) -> None:
     """Свой пост в группу: хозяину платить не за что, только подтвердить."""
     text = (raw or "").strip()
-    if not text:
-        await message.answer(f"{badge(sales, 'warn')} Пустой текст", parse_mode="HTML")
+    if not text and not photo_id:
+        await message.answer(f"{badge(sales, 'warn')} Пустой пост", parse_mode="HTML")
         return
 
     sales.awaiting_admin.pop(message.from_user.id, None)
-    sales.pending_post[message.from_user.id] = text
+    sales.pending_post[message.from_user.id] = (text, photo_id)
     await _reply(
         message.answer, sales,
-        f"{badge(sales, 'note')} <b>Пост</b>\n\n{text}",
+        f"{badge(sales, 'note')} <b>Пост</b>"
+        + (f" {badge(sales, 'gift')} с картинкой" if photo_id else "")
+        + f"\n\n{text}",
         {"inline_keyboard": [
             [_button(sales, "users", "Всем в боте", callback_data="a:postgo:bot")],
             [_button(sales, "taken", "Всем в боте и закрепить",
@@ -3879,19 +3955,23 @@ async def _preview_post(message: Message, sales: SalesBot, raw: str) -> None:
     )
 
 
-async def _preview_cast(message: Message, sales: SalesBot, raw: str) -> None:
+async def _preview_cast(
+    message: Message, sales: SalesBot, raw: str, photo_id: str = ""
+) -> None:
     """Админ набрал рассылку — показываем, как она уйдёт, и спрашиваем добро."""
     text = (raw or "").strip()
-    if not text:
-        await message.answer(f"{badge(sales, 'warn')} Пустой текст", parse_mode="HTML")
+    if not text and not photo_id:
+        await message.answer(f"{badge(sales, 'warn')} Пустая рассылка", parse_mode="HTML")
         return
 
     sales.awaiting_admin.pop(message.from_user.id, None)
-    sales.pending_cast[message.from_user.id] = text
+    sales.pending_cast[message.from_user.id] = (text, photo_id)
     people = len(sales.store.all_user_ids())
     await _reply(
         message.answer, sales,
-        f"{badge(sales, 'users')} <b>Рассылка на {people} чел.</b>\n\n{text}",
+        f"{badge(sales, 'users')} <b>Рассылка на {people} чел.</b>"
+        + (f" {badge(sales, 'gift')} с картинкой" if photo_id else "")
+        + f"\n\n{text}",
         {"inline_keyboard": [
             [_button(sales, "ok", "Отправить", callback_data="a:castgo")],
             [_button(sales, "back", "Отмена", callback_data="a:menu")],

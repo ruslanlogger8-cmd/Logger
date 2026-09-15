@@ -101,6 +101,7 @@ CREATE TABLE IF NOT EXISTS ads (
     plan         TEXT NOT NULL,
     method       TEXT NOT NULL DEFAULT '',    -- stars | ton
     text         TEXT NOT NULL DEFAULT '',
+    photo_id     TEXT NOT NULL DEFAULT '',     -- file_id картинки поста
     status       TEXT NOT NULL DEFAULT 'paid', -- paid | review | published | declined
     created_at   TEXT NOT NULL,
     published_at TEXT
@@ -193,6 +194,7 @@ class Ad:
     text: str
     status: str
     created_at: datetime
+    photo_id: str = ""
 
     @property
     def mention(self) -> str:
@@ -282,7 +284,20 @@ class SalesStore:
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
+        self._add_missing_columns()
         self.conn.commit()
+
+    def _add_missing_columns(self) -> None:
+        """Старым базам новые столбцы CREATE TABLE не добавляет — дописываем."""
+        for table, column, sql in (
+            ("ads", "photo_id",
+             "ALTER TABLE ads ADD COLUMN photo_id TEXT NOT NULL DEFAULT ''"),
+        ):
+            columns = {
+                row["name"] for row in self.conn.execute(f"PRAGMA table_info({table})")
+            }
+            if column not in columns:
+                self.conn.execute(sql)
 
     def close(self) -> None:
         self.conn.close()
@@ -691,11 +706,12 @@ class SalesStore:
         ).fetchone()
         return _to_ad(row) if row else None
 
-    def set_ad_text(self, ad_id: int, text: str) -> bool:
-        """Текст пришёл — размещение уходит на модерацию к админу."""
+    def set_ad_text(self, ad_id: int, text: str, photo_id: str = "") -> bool:
+        """Текст (и картинка) пришли — размещение уходит на модерацию."""
         cursor = self.conn.execute(
-            "UPDATE ads SET text = ?, status = 'review' WHERE id = ? AND status = 'paid'",
-            (text, ad_id),
+            "UPDATE ads SET text = ?, photo_id = ?, status = 'review'"
+            " WHERE id = ? AND status = 'paid'",
+            (text, photo_id, ad_id),
         )
         self.conn.commit()
         return cursor.rowcount > 0
@@ -967,6 +983,7 @@ def _to_team(row: sqlite3.Row) -> TeamMember:
 
 def _to_ad(row: sqlite3.Row) -> Ad:
     return Ad(
+        photo_id=row["photo_id"] if "photo_id" in row.keys() else "",
         id=row["id"],
         user_id=row["user_id"],
         username=row["username"],
