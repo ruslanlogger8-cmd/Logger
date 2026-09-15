@@ -201,6 +201,35 @@ class DisconnectTest(unittest.TestCase):
     def test_no_client_no_connection(self) -> None:
         self.assertFalse(asyncio.run(self._watcher(None)._ensure_connected()))
 
+    def test_long_round_is_cut_and_continues_next_time(self) -> None:
+        """Флудвейты растянули круг — хвост уходит в следующий, а не теряется."""
+        watcher = object.__new__(MarketWatcher)
+        watcher.client = SimpleNamespace(is_connected=lambda: True)
+        watcher.stats = None
+        watcher.config = SimpleNamespace(
+            owner_lookup_limit=10, market_request_delay=0,
+            market_round_minutes=0.001,  # ~0,06 секунды: круг обрежется сразу
+        )
+        watcher._lots_by_owner = {}
+        watcher._reload_scorer = lambda: None
+        watcher._scan_order = lambda: [1, 2, 3, 4]
+        watcher._scan_delay = 0.05
+        watcher._floods = 0
+
+        scanned = []
+
+        async def scan(gift_id):
+            scanned.append(gift_id)
+
+        watcher._scan = scan
+        asyncio.run(watcher._round())
+
+        self.assertLess(len(scanned), 4, "круг обрезали по времени")
+        self.assertEqual(
+            watcher._tail, [g for g in (1, 2, 3, 4) if g not in scanned],
+            "недосмотренное запомнили",
+        )
+
     def test_round_stops_without_a_link(self) -> None:
         """Круг не начинается вслепую: внешний цикл подождёт и повторит."""
         watcher = object.__new__(MarketWatcher)

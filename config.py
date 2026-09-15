@@ -87,6 +87,7 @@ class Config:
     heartbeat_minutes: int  # молчание дольше — отчёт в чат; 0 — выключено
     stale_days: int        # лот висит N суток и не продан; 0 — не напоминать
     market_interval: float
+    market_round_minutes: float  # дольше круг не идёт: хвост уходит в следующий
     send_batch: int
     send_interval: float
     market_request_delay: float
@@ -194,6 +195,9 @@ def load_config() -> Config:
         # Напоминания «висит N дней» по умолчанию выключены: STALE_DAYS=3 вернёт
         stale_days=int(os.environ.get("STALE_DAYS", 0)),
         market_interval=float(os.environ.get("MARKET_INTERVAL", 5)),
+        # Круг длиннее этого — и живые коллекции ждут его часами. Хвост
+        # не теряется: его обходит следующий круг
+        market_round_minutes=float(os.environ.get("MARKET_ROUND_MINUTES", 12)),
         # Темп выдачи карточек: сколько штук и как часто
         send_batch=int(os.environ.get("SEND_BATCH", 10)),
         send_interval=float(os.environ.get("SEND_INTERVAL", 5)),

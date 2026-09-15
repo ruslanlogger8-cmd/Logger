@@ -196,6 +196,8 @@ class MarketWatcher:
         self._retried: set[str] = set()  # слаги, где владелец не отозвался
         self._stale: list[Listing] = []  # лоты, которые висят давно
         self._cold_slice = 0  # какую часть «холодных» коллекций берём в этот круг
+        # Хвост круга, обрезанного по времени: его обойдёт следующий круг
+        self._tail: list[int] = []
         self._slug_budget = config.owner_lookup_limit
         self._budget_hit = False
         self._shape_logged = False
@@ -274,6 +276,12 @@ class MarketWatcher:
         self._reload_scorer()
 
         order = self._scan_order()
+        tail = getattr(self, "_tail", [])
+        if tail:
+            # Прошлый круг обрезали по времени — не теряем недосмотренное
+            known = set(order)
+            order = order + [gift_id for gift_id in tail if gift_id not in known]
+        self._tail = []
         self._floods = 0
         broken = 0
         self.round_started_at = monotonic()
@@ -307,7 +315,8 @@ class MarketWatcher:
             # Круг идёт минутами — показываем, что обход не завис
             if index % PROGRESS_EVERY == 0:
                 logger.info("Обход %s/%s: %s", index, len(order), self.stats.line())
-            # Час на круг — это уже не «медленно», а флудвейты душат обход
+            # Флудвейты растягивают круг, а живые коллекции ждут его конца.
+            # Поэтому круг ограничен по времени, а хвост уходит в следующий
             spent = (monotonic() - self.round_started_at) / 60
             if spent > SLOW_ROUND_MINUTES and not slow_told:
                 slow_told = True
@@ -316,6 +325,16 @@ class MarketWatcher:
                     "пауза %.2f сек", spent, index, len(order), self._floods,
                     self._scan_delay,
                 )
+            budget = float(getattr(self.config, "market_round_minutes", 0) or 0)
+            if budget > 0 and spent > budget and index < len(order):
+                self._tail = list(order[index:])
+                logger.warning(
+                    "Круг идёт %.0f мин — закругляюсь: прошли %s из %s, "
+                    "остальные %s коллекций обойду следующим кругом "
+                    "(флудвейтов %s)",
+                    spent, index, len(order), len(self._tail), self._floods,
+                )
+                break
             await asyncio.sleep(self._scan_delay)
 
         self.last_round = self.stats
