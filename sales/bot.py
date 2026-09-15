@@ -31,6 +31,8 @@ TON_POLL_INTERVAL = 30
 VIP_POLL_INTERVAL = 60  # VIP берут на час — сроки проверяем чаще подписок
 BACKUP_INTERVAL = 600   # копия подписок: чаще незачем, реже — жалко потерять
 CAST_DELAY = 0.05       # пауза между сообщениями рассылки: ~20 в секунду
+# Метка диплинка: t.me/bot?start=team открывает сразу экран тимы
+TEAM_START = "team"
 # Как часто напоминать админу о заявках в тиму, которые ждут ответа
 TEAM_REMIND_INTERVAL = 3600
 # Слаг в карточке идёт отдельной строкой в <code>…</code>
@@ -711,6 +713,34 @@ def claim_keyboard(
     return {"inline_keyboard": [row]}
 
 
+def team_link_button(sales: "SalesBot") -> dict | None:
+    """Кнопка «ТОП ТИМА — вход» под постом: и в группе, и в личке.
+
+    Ведёт ссылкой в бота с меткой, поэтому работает откуда угодно — в группе
+    callback чужому боту не нажать.
+    """
+    if not getattr(sales, "username", ""):
+        return None
+
+    from button_style import STYLE
+
+    button = _button(
+        sales, "party", "ТОП ТИМА — вход",
+        url=f"https://t.me/{sales.username}?start={TEAM_START}",
+    )
+    if STYLE.active:
+        button["style"] = STYLE.active
+    return button
+
+
+def post_keyboard(sales: "SalesBot", with_team: bool) -> dict | None:
+    """Клавиатура под постом хозяина: только вход в тиму, если он нужен."""
+    if not with_team:
+        return None
+    button = team_link_button(sales)
+    return {"inline_keyboard": [[button]]} if button else None
+
+
 def team_button(sales: "SalesBot") -> dict:
     """Тима — главное предложение бота, поэтому кнопка зелёная и первая."""
     from button_style import STYLE
@@ -877,7 +907,13 @@ async def start(message: Message, sales: SalesBot) -> None:
         user.id, user.username or "",
         " ".join(filter(None, [user.first_name, user.last_name])),
     )
-    text, markup = main_screen(sales, user.id)
+    # Кнопка под рекламой ведёт сюда с меткой: человек сразу видит тиму,
+    # а не общее меню, из которого ещё надо её найти
+    payload = (message.text or "").partition(" ")[2].strip()
+    if payload == TEAM_START:
+        text, markup = team_screen(sales, user.id)
+    else:
+        text, markup = main_screen(sales, user.id)
     await _reply(message.answer, sales, text, markup)
 
 
@@ -3340,41 +3376,72 @@ async def admin_post_send(callback: CallbackQuery, sales: SalesBot) -> None:
         return
 
     where = callback.data.rsplit(":", 1)[1]
+    # «Везде» — и в группу с закрепом, и всем в боте с закрепом, за одно нажатие
+    everywhere = where == "all"
+    markup = post_keyboard(sales, with_team=True)
 
-    if where == "chat":
-        try:
-            if photo_id:
-                await sales.bot.send_photo(
-                    sales.config.chat_id, photo_id, caption=text, parse_mode="HTML"
-                )
-            else:
-                await sales.bot.send_message(
-                    sales.config.chat_id, text, parse_mode="HTML"
-                )
-        except Exception as exc:
-            logger.warning("Пост в группу не ушёл: %s", exc)
-            await callback.answer("Не смог опубликовать, смотри логи", show_alert=True)
+    if where in {"chat", "all"}:
+        posted = await _post_to_chat(sales, text, photo_id, markup, pin=everywhere)
+        if not posted:
+            await callback.answer("В группу не ушло, смотри логи", show_alert=True)
+            if not everywhere:
+                return
+
+        if not everywhere:
+            await _reply(
+                callback.message.edit_text, sales,
+                f"{badge(sales, 'ok')} <b>Опубликовано в группе</b>",
+                admin_keyboard(sales),
+            )
+            await callback.answer("Готово")
             return
-
-        await _reply(
-            callback.message.edit_text, sales,
-            f"{badge(sales, 'ok')} <b>Опубликовано в группе</b>",
-            admin_keyboard(sales),
-        )
-        await callback.answer("Готово")
-        return
 
     await callback.answer("Рассылаю")
     delivered, failed = await broadcast(
-        sales, text, pin=where == "botpin", photo_id=photo_id
+        sales, text, pin=where in {"botpin", "all"}, photo_id=photo_id,
+        markup=markup,
+    )
+    where_line = (
+        f"{badge(sales, 'messages')} В группе: закреплено\n" if everywhere else ""
     )
     await _reply(
         callback.message.edit_text, sales,
-        f"{badge(sales, 'ok')} <b>Пост ушёл всем в боте</b>\n\n"
-        f"{badge(sales, 'users')} Доставлено: <b>{delivered}</b>\n"
+        f"{badge(sales, 'ok')} <b>Пост ушёл</b>\n\n"
+        + where_line
+        + f"{badge(sales, 'users')} Доставлено в боте: <b>{delivered}</b>\n"
         f"{badge(sales, 'warn')} Не дошло: {failed}",
         admin_keyboard(sales),
     )
+
+
+async def _post_to_chat(
+    sales: "SalesBot", text: str, photo_id: str, markup: dict | None,
+    pin: bool = False,
+) -> bool:
+    """Пост в группу логгера. False — Telegram не дал, причина в логе."""
+    try:
+        if photo_id:
+            message = await sales.bot.send_photo(
+                sales.config.chat_id, photo_id, caption=text, parse_mode="HTML",
+                reply_markup=_as_markup(markup) if markup else None,
+            )
+        else:
+            message = await sales.bot.send_message(
+                sales.config.chat_id, text, parse_mode="HTML",
+                reply_markup=_as_markup(markup) if markup else None,
+            )
+    except Exception as exc:
+        logger.warning("Пост в группу не ушёл: %s", exc)
+        return False
+
+    if pin:
+        try:
+            await sales.bot.pin_chat_message(
+                sales.config.chat_id, message.message_id, disable_notification=True
+            )
+        except Exception as exc:  # без прав на закреп пост всё равно стоит
+            logger.warning("В группе не закрепил: %s", exc)
+    return True
 
 
 @router.callback_query(F.data == "a:cast")
@@ -3422,7 +3489,8 @@ async def admin_cast_send(callback: CallbackQuery, sales: SalesBot) -> None:
 
 
 async def broadcast(
-    sales: "SalesBot", text: str, pin: bool = False, photo_id: str = ""
+    sales: "SalesBot", text: str, pin: bool = False, photo_id: str = "",
+    markup: dict | None = None,
 ) -> tuple[int, int]:
     """Шлём всем, кто писал боту. Заблокировавшие — просто не в счёт.
 
@@ -3432,13 +3500,15 @@ async def broadcast(
     sent = failed = 0
     for user_id in sales.store.all_user_ids():
         try:
+            buttons = _as_markup(markup) if markup else None
             if photo_id:
                 message = await sales.bot.send_photo(
-                    user_id, photo_id, caption=text, parse_mode="HTML"
+                    user_id, photo_id, caption=text, parse_mode="HTML",
+                    reply_markup=buttons,
                 )
             else:
                 message = await sales.bot.send_message(
-                    user_id, text, parse_mode="HTML"
+                    user_id, text, parse_mode="HTML", reply_markup=buttons,
                 )
             sent += 1
             if pin:
@@ -4224,6 +4294,9 @@ async def _preview_post(
         + (f" {badge(sales, 'gift')} с картинкой" if photo_id else "")
         + f"\n\n{text}",
         {"inline_keyboard": [
+            # Одна кнопка на всё: группа и личка, с закрепом и входом в тиму
+            [_button(sales, "party", "Опубликовать везде и закрепить",
+                     callback_data="a:postgo:all")],
             [_button(sales, "users", "Всем в боте", callback_data="a:postgo:bot")],
             [_button(sales, "taken", "Всем в боте и закрепить",
                      callback_data="a:postgo:botpin")],
