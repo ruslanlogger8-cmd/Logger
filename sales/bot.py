@@ -31,6 +31,8 @@ TON_POLL_INTERVAL = 30
 VIP_POLL_INTERVAL = 60  # VIP берут на час — сроки проверяем чаще подписок
 BACKUP_INTERVAL = 600   # копия подписок: чаще незачем, реже — жалко потерять
 CAST_DELAY = 0.05       # пауза между сообщениями рассылки: ~20 в секунду
+# Как часто напоминать админу о заявках в тиму, которые ждут ответа
+TEAM_REMIND_INTERVAL = 3600
 # Слаг в карточке идёт отдельной строкой в <code>…</code>
 SLUG_RE = re.compile(r"<code>([A-Za-z0-9]+-\d+)</code>")
 
@@ -389,7 +391,39 @@ class SalesBot:
             self._watch_ton(),
             self._watch_vip(),
             self._watch_backup(),
+            self._watch_team(),
         )
+
+    async def _watch_team(self) -> None:
+        """Напоминаем про заявки в тиму, пока на них не ответили.
+
+        Заявка лежит в базе и никуда не денется, но человек ждёт ответа —
+        поэтому о непрочитанных напоминаем, а не молчим.
+        """
+        from card import EmojiSet
+
+        while True:
+            await asyncio.sleep(TEAM_REMIND_INTERVAL)
+            try:
+                waiting = self.store.team_list("review")
+            except Exception as exc:
+                logger.warning("Заявки в тиму не прочитал: %s", exc)
+                continue
+            if not waiting:
+                continue
+
+            emoji = self.emoji or EmojiSet.load()
+            names = ", ".join(member.mention for member in waiting[:5])
+            for admin in self.config.admin_ids:
+                await self._safe_send(
+                    admin,
+                    f"{emoji.render('users')} <b>Заявки в тиму ждут ответа: "
+                    f"{len(waiting)}</b>\n\n"
+                    f"{emoji.render('user')} {html.escape(names)}\n"
+                    f"{emoji.render('info')} Открой /admin, раздел «Топ тима», "
+                    "и нажми «Принять» или «Отклонить».",
+                    parse_mode="HTML",
+                )
 
     async def _watch_ton(self) -> None:
         """Ищем оплаченные TON-заказы и выдаём доступ."""
