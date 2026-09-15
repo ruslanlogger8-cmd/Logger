@@ -85,6 +85,20 @@ CREATE TABLE IF NOT EXISTS inbox (
 
 CREATE INDEX IF NOT EXISTS idx_inbox_user ON inbox(user_id, created_at);
 
+-- Каждое действие в боте: нажал кнопку, подал заявку, оплатил. Логгер
+-- помнит всё — по журналу видно, кто что просил и чем это кончилось
+CREATE TABLE IF NOT EXISTS events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    username   TEXT NOT NULL DEFAULT '',
+    kind       TEXT NOT NULL,              -- button | message | team | task | ad
+    detail     TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_events_user ON events(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind, created_at);
+
 -- Чего ждём от человека: он нажал кнопку и пишет ответ. Раньше это жило
 -- только в памяти, и перезапуск бота превращал ответ в молчание
 CREATE TABLE IF NOT EXISTS pending (
@@ -617,6 +631,45 @@ class SalesStore:
             (user_id,),
         ).fetchone()
         return _to_task(row) if row else None
+
+    # --- журнал: что человек делал в боте ---
+
+    def save_event(
+        self, user_id: int, kind: str, detail: str = "", username: str = ""
+    ) -> None:
+        """Одна строка журнала. Пишется на каждое действие, поэтому дешёвая."""
+        self.conn.execute(
+            "INSERT INTO events(user_id, username, kind, detail, created_at)"
+            " VALUES (?,?,?,?,?)",
+            (user_id, username or "", kind, (detail or "")[:500], _iso(_utcnow())),
+        )
+        self.conn.commit()
+
+    def events_of(self, user_id: int, limit: int = 20) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM events WHERE user_id = ?"
+            " ORDER BY created_at DESC, id DESC LIMIT ?",
+            (user_id, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def events(self, kind: str = "", limit: int = 50) -> list[dict]:
+        if kind:
+            rows = self.conn.execute(
+                "SELECT * FROM events WHERE kind = ?"
+                " ORDER BY created_at DESC, id DESC LIMIT ?",
+                (kind, limit),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM events ORDER BY created_at DESC, id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def events_count(self) -> int:
+        row = self.conn.execute("SELECT COUNT(*) AS n FROM events").fetchone()
+        return row["n"] if row else 0
 
     # --- переписка: всё, что писали боту ---
 

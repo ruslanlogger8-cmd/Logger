@@ -47,6 +47,32 @@ class InboxTest(unittest.TestCase):
         self.assertFalse(_wants_team("а сколько стоит подписка"))
         self.assertFalse(_wants_team(""))
 
+    def test_journal_keeps_every_action(self) -> None:
+        self.store.save_event(7, "button", "team", "vasya")
+        self.store.save_event(7, "team", "заявка: работал с подарками")
+        self.store.save_event(7, "team", "принят в тиму")
+
+        self.assertEqual(self.store.events_count(), 3)
+        self.assertEqual(
+            [e["detail"] for e in self.store.events_of(7)][0], "принят в тиму",
+            "свежее — первым",
+        )
+        self.assertEqual(len(self.store.events(kind="team")), 2)
+
+    def test_application_history_is_not_lost(self) -> None:
+        """Заявку переписали, но журнал помнит обе."""
+        self.store.team_request(7, "первая попытка", "vasya")
+        self.store.save_event(7, "team", "заявка: первая попытка", "vasya")
+        self.store.set_team_status(7, "declined")
+        self.store.save_event(7, "team", "заявка отклонена", "vasya")
+        self.store.team_request(7, "вторая попытка", "vasya")
+        self.store.save_event(7, "team", "заявка: вторая попытка", "vasya")
+
+        history = [e["detail"] for e in self.store.events_of(7)]
+        self.assertIn("заявка: первая попытка", history)
+        self.assertIn("заявка отклонена", history)
+        self.assertIn("заявка: вторая попытка", history)
+
     def test_manual_admission_makes_a_member(self) -> None:
         """Заявка потерялась — админ берёт человека в тиму руками."""
         self.store.team_request(7, "взят вручную", "vasya")

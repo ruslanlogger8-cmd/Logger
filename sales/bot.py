@@ -8,7 +8,7 @@ import re
 from contextlib import suppress
 from time import monotonic
 
-from aiogram import Bot, Dispatcher, F, Router
+from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     CallbackQuery,
@@ -35,6 +35,34 @@ CAST_DELAY = 0.05       # пауза между сообщениями расс�
 TEAM_REMIND_INTERVAL = 3600
 # Слаг в карточке идёт отдельной строкой в <code>…</code>
 SLUG_RE = re.compile(r"<code>([A-Za-z0-9]+-\d+)</code>")
+
+
+class Journal(BaseMiddleware):
+    """Пишет в базу каждое действие в боте: нажатие кнопки и сообщение.
+
+    Логгер должен помнить всё: кто что просил, на что жал и чем это кончилось.
+    Журнал ведётся до обработчика, поэтому не теряется даже если тот упадёт.
+    """
+
+    def __init__(self, sales: "SalesBot") -> None:
+        self.sales = sales
+
+    async def __call__(self, handler, event, data):
+        try:
+            user = getattr(event, "from_user", None)
+            if user is not None:
+                if isinstance(event, CallbackQuery):
+                    kind, detail = "button", event.data or ""
+                else:
+                    detail = (getattr(event, "text", "") or
+                              getattr(event, "caption", "") or "")
+                    kind = "message"
+                self.sales.store.save_event(
+                    user.id, kind, detail, user.username or ""
+                )
+        except Exception as exc:  # журнал не имеет права мешать работе
+            logger.debug("Журнал не записал: %s", exc)
+        return await handler(event, data)
 
 
 class SalesBot:
@@ -80,6 +108,10 @@ class SalesBot:
         )
         self.dispatcher["sales"] = self
         self.dispatcher.include_router(router)
+        # Журнал вешаем на вход: он пишет всё, что вообще пришло боту
+        journal = Journal(self)
+        self.dispatcher.message.outer_middleware(journal)
+        self.dispatcher.callback_query.outer_middleware(journal)
         # Синие кнопки с премиум-иконками; после отказа — обычные, но не навсегда
         self._fancy_off_at = 0.0
 
@@ -1363,6 +1395,7 @@ async def _save_team_note(message: Message, sales: SalesBot, raw: str) -> None:
 
     user = message.from_user
     member = sales.store.team_request(user.id, note, user.username or "")
+    sales.store.save_event(user.id, "team", f"заявка: {note}", user.username or "")
     sales.awaiting_team.discard(user.id)
     sales.store.clear_pending(user.id)
 
@@ -2034,6 +2067,10 @@ def admin_keyboard(sales: "SalesBot") -> dict:
         [
             _button(sales, "users", "Топ тима", callback_data="a:team"),
             _button(sales, "diagnose", "Почему нет логов", callback_data="a:why"),
+        ],
+        [
+            _button(sales, "messages", "Кто писал боту", callback_data="a:inbox"),
+            _button(sales, "stats", "Журнал", callback_data="a:log"),
         ],
         [
             _button(sales, "note", "Пост в боте", callback_data="a:post"),
@@ -2770,6 +2807,36 @@ async def admin_inbox(callback: CallbackQuery, sales: SalesBot) -> None:
     await callback.answer()
 
 
+@router.callback_query(F.data == "a:log")
+async def admin_log(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Журнал: что вообще происходило в боте. Логгер помнит всё."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    rows = sales.store.events(limit=25)
+    lines = [
+        f"{badge(sales, 'stats')} <b>Журнал</b>\n",
+        f"{badge(sales, 'note')} Записей всего: {sales.store.events_count()}\n",
+    ]
+    for row in rows:
+        stamp = (row["created_at"] or "")[5:16].replace("T", " ")
+        who = f"@{row['username']}" if row["username"] else str(row["user_id"])
+        detail = html.escape((row["detail"] or "")[:60]) or row["kind"]
+        lines.append(f"{badge(sales, 'info')} {stamp} {html.escape(who)} — {detail}")
+    if not rows:
+        lines.append(f"{badge(sales, 'warn')} Пока пусто")
+
+    await _reply(
+        callback.message.edit_text, sales, "\n".join(lines),
+        {"inline_keyboard": [
+            [_button(sales, "messages", "Кто писал боту", callback_data="a:inbox")],
+            [_button(sales, "back", "Назад", callback_data="a:menu")],
+        ]},
+    )
+    await callback.answer()
+
+
 @router.callback_query(F.data.startswith("a:inboxshow:"))
 async def admin_inbox_show(callback: CallbackQuery, sales: SalesBot) -> None:
     """Вся переписка с человеком и кнопка «Взять в тиму»."""
@@ -2795,6 +2862,18 @@ async def admin_inbox_show(callback: CallbackQuery, sales: SalesBot) -> None:
         lines.append(f"{badge(sales, 'note')} {stamp} — {body}")
     if not messages:
         lines.append(f"{badge(sales, 'warn')} Сообщений не сохранилось")
+
+    events = [e for e in sales.store.events_of(user_id, limit=12)
+              if e["kind"] != "message"]
+    if events:
+        lines.append("")
+        lines.append(f"{badge(sales, 'stats')} <b>Что делал</b>")
+        for row in events:
+            stamp = (row["created_at"] or "")[11:16]
+            lines.append(
+                f"{badge(sales, 'info')} {stamp} — "
+                f"{html.escape(row['detail'] or row['kind'])}"
+            )
 
     rows = []
     if member is None or member.status != "member":
@@ -2825,6 +2904,9 @@ async def admin_team_add(callback: CallbackQuery, sales: SalesBot) -> None:
         user_id, "взят вручную", known.username if known else ""
     )
     sales.store.set_team_status(user_id, "member")
+    sales.store.save_event(
+        user_id, "team", "взят в тиму вручную", known.username if known else ""
+    )
 
     await sales._safe_send(
         user_id,
@@ -2900,6 +2982,7 @@ async def admin_team_accept(callback: CallbackQuery, sales: SalesBot) -> None:
     if not sales.store.set_team_status(user_id, "member"):
         await callback.answer("Уже в тиме", show_alert=True)
         return
+    sales.store.save_event(user_id, "team", "принят в тиму", member.username)
 
     await sales._safe_send(
         user_id,
@@ -2936,6 +3019,10 @@ async def admin_team_decline(callback: CallbackQuery, sales: SalesBot) -> None:
     if not sales.store.set_team_status(user_id, "declined"):
         await callback.answer("Заявка уже закрыта", show_alert=True)
         return
+    sales.store.save_event(
+        user_id, "team", "исключён" if was_member else "заявка отклонена",
+        member.username,
+    )
 
     await sales._safe_send(
         user_id,
@@ -2970,6 +3057,7 @@ async def admin_team_idle(callback: CallbackQuery, sales: SalesBot) -> None:
     if member is None or not sales.store.mark_team_idle(user_id):
         await callback.answer("Он не в тиме", show_alert=True)
         return
+    sales.store.save_event(user_id, "team", "отмечен: не работает", member.username)
 
     await sales._safe_send(
         user_id,
