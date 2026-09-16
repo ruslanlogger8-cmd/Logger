@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 import aiohttp
@@ -25,7 +26,7 @@ logging.basicConfig(
 logger = logging.getLogger("main")
 
 # Метка сборки: по ней в логе и в чате видно, какой код реально задеплоен
-VERSION = "15.09 v86 (пост везде одной кнопкой, вход в тиму под ним)"
+VERSION = "16.09 v87 (сторож обхода: зависание = перезапуск)"
 
 
 # Проверки при старте шлют сообщения в чат. При перезапуске раз в минуту это
@@ -208,6 +209,7 @@ async def run() -> None:
             )
             tasks.append(send_queue.run())
             tasks.append(market.run())
+            tasks.append(_watchdog(market, notifier, emoji))
             if config.heartbeat_minutes > 0:
                 tasks.append(_heartbeat(market, notifier, emoji, config))
 
@@ -311,6 +313,51 @@ async def _check_topics(notifier, profiles, config, emoji) -> None:
             f"{emoji.render('warn')} Не пишется в темы: {', '.join(broken)}.\n"
             "Проверь chat_id и thread_id, и что бот админ с правом писать."
         )
+
+
+# Сколько ждать движения обхода, прежде чем считать логгер зависшим
+STUCK_MINUTES = 45
+WATCHDOG_INTERVAL = 300
+
+
+async def _watchdog(market, notifier, emoji) -> None:
+    """Обход встал — перезапускаемся, а не стоим до утра.
+
+    Круг ограничен по времени, но зависнуть можно и внутри одного запроса:
+    telethon ждёт ответа, ответа нет, и логгер молчит часами. Сторож смотрит,
+    двигается ли обход вообще, и выходит — хостинг поднимет процесс заново.
+    """
+    from time import monotonic
+
+    seen = (-1, -1.0)
+    while True:
+        await asyncio.sleep(WATCHDOG_INTERVAL)
+
+        done = getattr(market, "round_done", 0)
+        finished = getattr(market, "last_round_at", 0.0)
+        now = (done, finished)
+        if now != seen:  # обход двигается — всё хорошо
+            seen = now
+            continue
+
+        started = getattr(market, "round_started_at", 0.0)
+        marks = [mark for mark in (started, finished) if mark]
+        if not marks:  # ни один круг ещё не начинался — сторожить нечего
+            continue
+        idle = (monotonic() - max(marks)) / 60
+        if idle < STUCK_MINUTES:
+            continue
+
+        logger.error(
+            "Обход не двигается %.0f мин (коллекций пройдено %s) — перезапускаюсь",
+            idle, done,
+        )
+        with suppress(Exception):
+            await notifier.send_text(
+                f"{emoji.render('warn')} Обход завис на {idle:.0f} мин — "
+                "перезапускаюсь сам. Логи вернутся через минуту."
+            )
+        raise SystemExit(1)
 
 
 async def _heartbeat(market, notifier, emoji, config) -> None:
