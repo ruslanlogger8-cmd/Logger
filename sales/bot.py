@@ -2508,9 +2508,7 @@ async def _login_sign_in(
 
 
 async def _login_done(message: Message, sales: SalesBot, client) -> None:
-    """Вошли: сохраняем строку на том и перезапускаемся на ней."""
-    import os
-
+    """Вошли: кладём строку на том, логгер подхватит её сам."""
     from sales.session_setup import save
 
     session_string = client.session.save()
@@ -2531,7 +2529,8 @@ async def _login_done(message: Message, sales: SalesBot, client) -> None:
         f"{badge(sales, 'ok')} <b>Вошли: {html.escape(nick)}</b>\n\n"
         f"{badge(sales, 'note')} Строка сохранена на диске — переживёт "
         "перезапуск, вписывать её никуда не надо.\n"
-        f"{badge(sales, 'clock')} Перезапускаюсь, логи пойдут через минуту.\n\n"
+        f"{badge(sales, 'clock')} Логи пойдут сами в течение минуты, "
+        "перезапускать ничего не нужно.\n\n"
         f"{badge(sales, 'info')} Сидеть в аккаунте с телефона можно. Главное — "
         "не завершай сеанс логгера в «Устройствах» и не запускай эту же "
         "строку где-то ещё.",
@@ -2539,9 +2538,9 @@ async def _login_done(message: Message, sales: SalesBot, client) -> None:
             _button(sales, "back", "В панель", callback_data="a:menu")
         ]]},
     )
-    # Логгер поднимается с сессией только на старте, поэтому выходим: хостинг
-    # поднимет процесс сам (restartPolicy ALWAYS) и подхватит новую строку
-    asyncio.get_running_loop().call_later(2, os._exit, 0)
+    # Процесс не трогаем: обход поднимется сам, как только увидит строку.
+    # Раньше здесь был выход, и хостинг считал его падением — после нескольких
+    # таких «падений» он переставал поднимать логгер, и бот замолкал совсем
 
 
 @router.message(Command("session"))

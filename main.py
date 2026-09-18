@@ -26,7 +26,7 @@ logging.basicConfig(
 logger = logging.getLogger("main")
 
 # Метка сборки: по ней в логе и в чате видно, какой код реально задеплоен
-VERSION = "16.09 v87 (сторож обхода: зависание = перезапуск)"
+VERSION = "18.09 v88 (сессия подхватывается на ходу, без перезапуска)"
 
 
 # Проверки при старте шлют сообщения в чат. При перезапуске раз в минуту это
@@ -190,6 +190,7 @@ async def run() -> None:
             owner_checker = None
 
         tasks = []
+        market = None
         if userbot is not None:
             tasks.append(_keepalive(userbot, notifier, emoji, config))
         if config.upgrades_mode:
@@ -199,19 +200,11 @@ async def run() -> None:
                 ).run()
             )
         if config.market_mode and userbot is not None:
-            from dispatcher import SendQueue
-            from market_watcher import MarketWatcher
-
-            send_queue = SendQueue(notifier, config.send_batch, config.send_interval)
-            market = MarketWatcher(
-                userbot, config, storage, notifier, owner_checker,
-                floor_prices, profiles, send_queue,
+            market, market_tasks = _market_tasks(
+                userbot, config, storage, notifier, emoji, owner_checker,
+                floor_prices, profiles,
             )
-            tasks.append(send_queue.run())
-            tasks.append(market.run())
-            tasks.append(_watchdog(market, notifier, emoji))
-            if config.heartbeat_minutes > 0:
-                tasks.append(_heartbeat(market, notifier, emoji, config))
+            tasks.extend(market_tasks)
 
         if config.sales_mode or config.claim_mode:
             from sales.bot import SalesBot
@@ -226,10 +219,17 @@ async def run() -> None:
                 # Искать людей по @нику умеет только userbot — боту Telegram
                 # такого не даёт
                 sales.attach_resolver(userbot)
-            if config.market_mode and userbot is not None:
+            if market is not None:
                 # Счётчики обхода: по ним в панели видно, почему логов нет
                 sales.attach_market(market)
             tasks.append(sales.run())
+
+            if config.market_mode and userbot is None:
+                # Сессии нет — ждём, пока её добудут через бота, и поднимаем
+                # обход прямо на ходу, без перезапуска
+                tasks.append(_await_session(
+                    config, storage, notifier, emoji, profiles, sales
+                ))
 
         try:
             await asyncio.gather(*(_guard(task, notifier, emoji) for task in tasks))
@@ -239,6 +239,97 @@ async def run() -> None:
                 await userbot.disconnect()
             if session_lock is not None:
                 await session_lock.release()
+
+
+def _market_tasks(
+    userbot, config, storage, notifier, emoji, owner_checker, floor_prices, profiles,
+):
+    """Обход маркета со всей обвязкой: очередь, сторож, отчёты."""
+    from dispatcher import SendQueue
+    from market_watcher import MarketWatcher
+
+    send_queue = SendQueue(notifier, config.send_batch, config.send_interval)
+    market = MarketWatcher(
+        userbot, config, storage, notifier, owner_checker,
+        floor_prices, profiles, send_queue,
+    )
+    tasks = [send_queue.run(), market.run(), _watchdog(market, notifier, emoji)]
+    if config.heartbeat_minutes > 0:
+        tasks.append(_heartbeat(market, notifier, emoji, config))
+    return market, tasks
+
+
+SESSION_WAIT_INTERVAL = 20
+
+
+async def _await_session(config, storage, notifier, emoji, profiles, sales):
+    """Логи без сессии не идут — ждём, когда её добудут через бота.
+
+    Раньше после входа процесс выходил, чтобы подняться уже с сессией. Хостинг
+    считает такие выходы падениями и после нескольких перестаёт поднимать —
+    бот замолкал совсем. Поэтому обход запускаем на ходу, не перезапускаясь.
+    """
+    from sales.session_setup import load_saved
+
+    tried: set[str] = set()
+    while True:
+        await asyncio.sleep(SESSION_WAIT_INTERVAL)
+
+        raw = load_saved(config.db_path)
+        if not raw or raw in tried:
+            continue
+        tried.add(raw)
+
+        logger.info("Появилась сессия — поднимаю обход без перезапуска")
+        try:
+            from telethon import TelegramClient
+            from telethon.sessions import StringSession
+
+            userbot = TelegramClient(
+                StringSession(raw), config.api_id, config.api_hash, **CLIENT_SETTINGS
+            )
+            problem = await _connect_userbot(userbot)
+        except Exception as exc:  # ждать дальше важнее, чем упасть здесь
+            logger.warning("Сессию поднять не вышло: %s", exc)
+            continue
+        if problem is not None:
+            logger.warning("Новая сессия не подошла: %s", problem)
+            with suppress(Exception):
+                await userbot.disconnect()
+            continue
+
+        me = await userbot.get_me()
+        logger.info("Userbot: @%s", me.username or me.id)
+        from session_guard import keep_sessions
+
+        await keep_sessions(userbot)
+
+        from owner_filter import OwnerChecker
+
+        owner_checker = OwnerChecker(userbot)
+        floor_prices = None
+        if any(p.min_floor_ton > 0 or p.wants_value_ton() for p in profiles) or (
+            config.min_floor_ton > 0 or config.min_floor_stars > 0
+        ):
+            from floor_price import FloorPrices
+
+            floor_prices = FloorPrices(userbot, config.stars_per_ton)
+            await floor_prices.load_catalog()
+
+        market, tasks = _market_tasks(
+            userbot, config, storage, notifier, emoji, owner_checker,
+            floor_prices, profiles,
+        )
+        sales.attach_resolver(userbot)
+        sales.attach_market(market)
+        tasks.append(_keepalive(userbot, notifier, emoji, config))
+        for task in tasks:
+            asyncio.create_task(_guard(task, notifier, emoji))
+
+        await notifier.send_text(
+            f"{emoji.render('ok')} Сессия принята — логи пошли."
+        )
+        return
 
 
 async def _guard(coro, notifier, emoji):
