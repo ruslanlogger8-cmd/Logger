@@ -197,7 +197,7 @@ def load_config() -> Config:
         market_interval=float(os.environ.get("MARKET_INTERVAL", 5)),
         # Круг длиннее этого — и живые коллекции ждут его часами. Хвост
         # не теряется: его обходит следующий круг
-        market_round_minutes=float(os.environ.get("MARKET_ROUND_MINUTES", 12)),
+        market_round_minutes=float(os.environ.get("MARKET_ROUND_MINUTES", 6)),
         # Темп выдачи карточек: сколько штук и как часто
         send_batch=int(os.environ.get("SEND_BATCH", 10)),
         send_interval=float(os.environ.get("SEND_INTERVAL", 5)),

@@ -11,7 +11,12 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from market_watcher import MarketWatcher, _to_listing  # noqa: E402
+from market_watcher import (  # noqa: E402
+    COLD_SLICES,
+    FULL_EVERY,
+    MarketWatcher,
+    _to_listing,
+)
 from owner_filter import OwnerProfile  # noqa: E402
 from profiles import load_profiles, profile_from_dict  # noqa: E402
 from storage import Storage  # noqa: E402
@@ -395,9 +400,9 @@ class ProfileRoutingTest(unittest.TestCase):
             self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
             self.assertTrue(topic.only_stars, f"{topic.name}: за TON не покупаем")
             # Всё остальное снято: каждый лишний фильтр резал поток
+            self.assertTrue(topic.no_traders, f"{topic.name}: трейдеров не берём")
+            self.assertTrue(topic.free_messages, f"{topic.name}: писать бесплатно")
             self.assertFalse(topic.first_sale, topic.name)
-            self.assertFalse(topic.no_traders, topic.name)
-            self.assertFalse(topic.free_messages, topic.name)
             self.assertFalse(topic.has_photo, topic.name)
             self.assertFalse(topic.has_username, topic.name)
             self.assertFalse(topic.new_account, topic.name)
@@ -670,9 +675,10 @@ class ProfileRoutingTest(unittest.TestCase):
         self.assertEqual(first[:2], [7, 42], "горячие идут первыми")
         self.assertLess(len(first), 100, "холодные берём частями")
 
-        # За несколько кругов холодные всё равно обходятся полностью
+        # Быстрые круги идут по живым, но полные круги добирают холодные —
+        # за несколько десятков кругов обходится всё
         seen = set(first)
-        for _ in range(6):
+        for _ in range(FULL_EVERY * COLD_SLICES + FULL_EVERY):
             seen.update(watcher._scan_order())
         self.assertEqual(seen, set(range(1, 101)))
 

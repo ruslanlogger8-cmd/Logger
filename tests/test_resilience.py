@@ -166,9 +166,10 @@ class ScanOrderTest(unittest.TestCase):
         watcher = self._watcher(active=set())
         self.assertEqual(len(watcher._scan_order()), 100)
 
-    def test_too_few_live_ones_means_a_full_round(self) -> None:
-        watcher = self._watcher(active={3, 7})
-        self.assertGreater(len(watcher._scan_order()), 2)
+    def test_even_one_live_collection_is_enough_for_a_fast_round(self) -> None:
+        """Выставили лот — коллекция живая, и обойти надо её, а не все сто."""
+        watcher = self._watcher(active={3})
+        self.assertEqual(watcher._scan_order(), [3])
 
 
 class DisconnectTest(unittest.TestCase):

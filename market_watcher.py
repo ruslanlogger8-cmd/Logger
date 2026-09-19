@@ -34,7 +34,7 @@ SLOW_ROUND_MINUTES = 60
 # Столько обрывов подряд — и круг прерываем: дальше идти бессмысленно, связь
 # сначала надо вернуть, а сто строк «disconnected» в логе ничему не помогают
 BROKEN_LIMIT = 3
-MIN_FAST = 5         # живых коллекций меньше — быстрый круг смысла не имеет
+MIN_FAST = 1         # хоть одна живая коллекция — обходим её, и лот виден сразу
 RETRY_DELAY = 30     # пауза после сорванного круга, растёт с каждым подряд
 MAX_RETRY_DELAY = 300
 # Telegram отвечает флудвейтом, когда витрину просят слишком часто. Telethon
@@ -416,7 +416,12 @@ class MarketWatcher:
             size = max(1, len(cold) // COLD_SLICES)
             start = (self._cold_slice * size) % len(cold)
             self._cold_slice += 1
-            cold = cold[start:start + size]
+            chunk = cold[start:start + size]
+            if len(chunk) < size:
+                # Хвост списка короче куска — добираем с начала, иначе
+                # последние коллекции не обходятся никогда
+                chunk += cold[: size - len(chunk)]
+            cold = chunk
 
         # Живые первыми: свежий лот важнее полноты обхода
         return [gift_id for gift_id in self._gift_ids if gift_id in hot] + cold
