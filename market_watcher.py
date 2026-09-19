@@ -495,10 +495,19 @@ class MarketWatcher:
         else:
             self._stars_only = "stars_only" in fields
 
+        # Первый обход коллекции: вся страница — старые лоты, продавцам уже
+        # написали до нас. Запоминаем их молча и шлём только то, что появится
+        # дальше. Иначе после чистой базы логи забиты отработанными людьми
+        warming = self.storage.collection_known(gift_id) == 0
+
         found = 0
         for raw in getattr(result, "gifts", []):
             listing = self._accept(raw, gift_id)
             if listing is None:
+                continue
+            if warming:
+                self.storage.save_listing(listing, False)
+                self.stats.drop("первый обход коллекции")
                 continue
             # Сбой на одном лоте не должен обрывать обход коллекции
             try:

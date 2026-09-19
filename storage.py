@@ -268,6 +268,13 @@ class Storage:
         ).fetchone()
         return row is not None
 
+    def collection_known(self, gift_id: int) -> int:
+        """Сколько лотов этой коллекции логгер уже видел."""
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM listings WHERE gift_id = ?", (gift_id,)
+        ).fetchone()
+        return row["n"] if row else 0
+
     def save_listing(
         self,
         listing,
