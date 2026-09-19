@@ -26,7 +26,7 @@ logging.basicConfig(
 logger = logging.getLogger("main")
 
 # Метка сборки: по ней в логе и в чате видно, какой код реально задеплоен
-VERSION = "19.09 v89 (запасные сессии, вход один раз)"
+VERSION = "19.09 v90 (упавшая работа поднимается сама)"
 
 
 # Проверки при старте шлют сообщения в чат. При перезапуске раз в минуту это
@@ -189,22 +189,26 @@ async def run() -> None:
         if userbot is None:
             owner_checker = None
 
-        tasks = []
+        # Пары «имя — как запустить»: упавшую работу поднимаем заново, а не
+        # роняем весь логгер из-за одной
+        jobs: list[tuple[str, object]] = []
         market = None
         if userbot is not None:
-            tasks.append(_keepalive(userbot, notifier, emoji, config))
+            jobs.append((
+                "связь userbot",
+                lambda: _keepalive(userbot, notifier, emoji, config),
+            ))
         if config.upgrades_mode:
-            tasks.append(
-                GiftWatcher(
-                    config, client, storage, notifier, owner_checker, floor_prices
-                ).run()
+            watcher = GiftWatcher(
+                config, client, storage, notifier, owner_checker, floor_prices
             )
+            jobs.append(("апгрейды", watcher.run))
         if config.market_mode and userbot is not None:
-            market, market_tasks = _market_tasks(
+            market, market_jobs = _market_jobs(
                 userbot, config, storage, notifier, emoji, owner_checker,
                 floor_prices, profiles,
             )
-            tasks.extend(market_tasks)
+            jobs.extend(market_jobs)
 
         if config.sales_mode or config.claim_mode:
             from sales.bot import SalesBot
@@ -222,17 +226,22 @@ async def run() -> None:
             if market is not None:
                 # Счётчики обхода: по ним в панели видно, почему логов нет
                 sales.attach_market(market)
-            tasks.append(sales.run())
+            jobs.append(("бот продаж", sales.run))
 
             if config.market_mode and userbot is None:
                 # Сессии нет — ждём, пока её добудут через бота, и поднимаем
                 # обход прямо на ходу, без перезапуска
-                tasks.append(_await_session(
-                    config, storage, notifier, emoji, profiles, sales
+                jobs.append((
+                    "ожидание сессии",
+                    lambda: _await_session(
+                        config, storage, notifier, emoji, profiles, sales
+                    ),
                 ))
 
         try:
-            await asyncio.gather(*(_guard(task, notifier, emoji) for task in tasks))
+            await asyncio.gather(*(
+                _supervise(name, factory, notifier, emoji) for name, factory in jobs
+            ))
         finally:
             storage.close()
             if userbot is not None:
@@ -241,7 +250,7 @@ async def run() -> None:
                 await session_lock.release()
 
 
-def _market_tasks(
+def _market_jobs(
     userbot, config, storage, notifier, emoji, owner_checker, floor_prices, profiles,
 ):
     """Обход маркета со всей обвязкой: очередь, сторож, отчёты."""
@@ -253,10 +262,14 @@ def _market_tasks(
         userbot, config, storage, notifier, owner_checker,
         floor_prices, profiles, send_queue,
     )
-    tasks = [send_queue.run(), market.run(), _watchdog(market, notifier, emoji)]
+    jobs = [
+        ("очередь отправки", send_queue.run),
+        ("обход маркета", market.run),
+        ("сторож обхода", lambda: _watchdog(market, notifier, emoji)),
+    ]
     if config.heartbeat_minutes > 0:
-        tasks.append(_heartbeat(market, notifier, emoji, config))
-    return market, tasks
+        jobs.append(("отчёты", lambda: _heartbeat(market, notifier, emoji, config)))
+    return market, jobs
 
 
 SESSION_WAIT_INTERVAL = 20
@@ -316,15 +329,17 @@ async def _await_session(config, storage, notifier, emoji, profiles, sales):
             floor_prices = FloorPrices(userbot, config.stars_per_ton)
             await floor_prices.load_catalog()
 
-        market, tasks = _market_tasks(
+        market, jobs = _market_jobs(
             userbot, config, storage, notifier, emoji, owner_checker,
             floor_prices, profiles,
         )
         sales.attach_resolver(userbot)
         sales.attach_market(market)
-        tasks.append(_keepalive(userbot, notifier, emoji, config))
-        for task in tasks:
-            asyncio.create_task(_guard(task, notifier, emoji))
+        jobs.append((
+            "связь userbot", lambda: _keepalive(userbot, notifier, emoji, config)
+        ))
+        for name, factory in jobs:
+            asyncio.create_task(_supervise(name, factory, notifier, emoji))
 
         await notifier.send_text(
             f"{emoji.render('ok')} Сессия принята — логи пошли."
@@ -332,19 +347,38 @@ async def _await_session(config, storage, notifier, emoji, profiles, sales):
         return
 
 
-async def _guard(coro, notifier, emoji):
-    """Упавшая задача не должна умирать молча — пишем в лог и в чат."""
-    try:
-        await coro
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        logger.exception("Задача упала: %s", exc)
-        await notifier.send_text(
-            f"{emoji.render('warn')} Логгер остановился: "
-            f"<code>{type(exc).__name__}: {exc}</code>"
-        )
-        raise
+# Пауза перед повторным запуском упавшей работы: растёт, но не бесконечно
+RETRY_START = 10
+RETRY_MAX = 300
+
+
+async def _supervise(name: str, factory, notifier, emoji) -> None:
+    """Держим работу живой: упала — подняли, и так пока жив процесс.
+
+    Раньше любая упавшая задача роняла весь логгер: хостинг поднимал его
+    заново, но каждое такое падение — минуты молчания и лишний повод
+    отозвать сессию. Теперь падение чинится на месте.
+    """
+    delay = RETRY_START
+    told = False
+    while True:
+        try:
+            await factory()
+            logger.warning("«%s» завершилась сама — поднимаю заново", name)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception("«%s» упала: %s", name, exc)
+            if not told:
+                told = True
+                with suppress(Exception):
+                    await notifier.send_text(
+                        f"{emoji.render('warn')} <b>{name}</b> сорвалась: "
+                        f"<code>{type(exc).__name__}: {exc}</code>\n"
+                        "Поднимаю сам, логгер работает дальше."
+                    )
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, RETRY_MAX)
 
 
 async def _check_decoration(notifier, emoji) -> None:

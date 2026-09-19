@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from card import EmojiSet  # noqa: E402
-from main import _check_decoration, _check_topics, _guard, _heartbeat  # noqa: E402
+from main import _check_decoration, _check_topics, _heartbeat, _supervise  # noqa: E402
 from market_watcher import ScanStats  # noqa: E402
 from profiles import profile_from_dict  # noqa: E402
 from test_watcher import make_config  # noqa: E402
@@ -113,27 +113,57 @@ class DecorationProbeTest(unittest.TestCase):
         self.assertFalse(self.style.icons)
 
 
-class GuardTest(unittest.TestCase):
-    def test_crash_goes_to_the_chat(self) -> None:
+class SuperviseTest(unittest.TestCase):
+    """Упавшую работу поднимают заново, а не роняют из-за неё весь логгер."""
+
+    def _run(self, factory, notifier, rounds: int = 3):
+        calls = {"n": 0}
+        original = asyncio.sleep
+
+        async def fast_sleep(_seconds):
+            calls["n"] += 1
+            if calls["n"] > rounds:
+                raise asyncio.CancelledError
+
+        asyncio.sleep = fast_sleep
+        try:
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(_supervise("обход маркета", factory, notifier, EMOJI))
+        finally:
+            asyncio.sleep = original
+        return calls["n"]
+
+    def test_crashed_job_is_restarted(self) -> None:
+        notifier = FakeNotifier()
+        starts = {"n": 0}
+
+        async def boom():
+            starts["n"] += 1
+            raise ValueError("маркет отвалился")
+
+        self._run(boom, notifier)
+        self.assertGreater(starts["n"], 1, "подняли заново")
+
+    def test_crash_is_told_once(self) -> None:
         notifier = FakeNotifier()
 
         async def boom():
             raise ValueError("маркет отвалился")
 
-        with self.assertRaises(ValueError):
-            asyncio.run(_guard(boom(), notifier, EMOJI))
-
-        self.assertIn("Логгер остановился", notifier.sent[0][0])
+        self._run(boom, notifier)
+        self.assertEqual(len(notifier.sent), 1, "о падении говорим один раз")
         self.assertIn("маркет отвалился", notifier.sent[0][0])
 
-    def test_quiet_task_says_nothing(self) -> None:
+    def test_finished_job_is_started_again_quietly(self) -> None:
         notifier = FakeNotifier()
+        starts = {"n": 0}
 
         async def fine():
-            return None
+            starts["n"] += 1
 
-        asyncio.run(_guard(fine(), notifier, EMOJI))
-        self.assertEqual(notifier.sent, [])
+        self._run(fine, notifier)
+        self.assertGreater(starts["n"], 1)
+        self.assertEqual(notifier.sent, [], "тут ругаться не на что")
 
 
 class HeartbeatTest(unittest.TestCase):
