@@ -26,7 +26,7 @@ logging.basicConfig(
 logger = logging.getLogger("main")
 
 # Метка сборки: по ней в логе и в чате видно, какой код реально задеплоен
-VERSION = "18.09 v88 (сессия подхватывается на ходу, без перезапуска)"
+VERSION = "19.09 v89 (запасные сессии, вход один раз)"
 
 
 # Проверки при старте шлют сообщения в чат. При перезапуске раз в минуту это
@@ -593,14 +593,15 @@ def _drop_dead_session(userbot, config) -> None:
     if config is None:
         return
 
-    from sales.session_setup import clear, load_saved
+    from sales.session_setup import drop
 
     try:
         current = userbot.session.save()
     except Exception:  # файловая сессия строку не отдаёт — и не надо
         return
-    if current and current == load_saved(config.db_path) and clear(config.db_path):
-        logger.warning("Отозванную сессию с тома убрал")
+    if current:
+        # Запасные строки остаются: перезапуск встанет на следующую живую
+        drop(config.db_path, current)
 
 
 async def _connect_userbot(userbot) -> str | None:

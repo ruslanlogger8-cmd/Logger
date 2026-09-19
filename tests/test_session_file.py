@@ -88,3 +88,63 @@ class CodeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpareSessionsTest(unittest.TestCase):
+    """Запасные строки: одна умерла — логгер встаёт на следующую."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / "gifts.db"
+
+    def test_new_string_goes_first_and_old_stays(self) -> None:
+        from sales.session_setup import load_all, load_saved
+
+        save(self.db, "первая")
+        save(self.db, "вторая")
+
+        self.assertEqual(load_all(self.db), ["вторая", "первая"])
+        self.assertEqual(load_saved(self.db), "вторая")
+
+    def test_only_three_are_kept(self) -> None:
+        from sales.session_setup import MAX_SAVED, load_all
+
+        for number in range(5):
+            save(self.db, f"строка-{number}")
+
+        self.assertEqual(len(load_all(self.db)), MAX_SAVED)
+        self.assertEqual(load_all(self.db)[0], "строка-4")
+
+    def test_dead_string_is_dropped_spares_survive(self) -> None:
+        from sales.session_setup import drop, load_all
+
+        save(self.db, "старая")
+        save(self.db, "живая")
+        save(self.db, "мёртвая")
+
+        self.assertTrue(drop(self.db, "мёртвая"))
+        self.assertEqual(load_all(self.db), ["живая", "старая"])
+
+    def test_dropping_the_last_one_empties_the_file(self) -> None:
+        from sales.session_setup import drop, load_all
+
+        save(self.db, "одна")
+        self.assertTrue(drop(self.db, "одна"))
+        self.assertEqual(load_all(self.db), [])
+
+    def test_unknown_string_changes_nothing(self) -> None:
+        from sales.session_setup import drop, load_all
+
+        save(self.db, "живая")
+        self.assertFalse(drop(self.db, "чужая"))
+        self.assertEqual(load_all(self.db), ["живая"])
+
+    def test_spares_go_before_the_variable(self) -> None:
+        save(self.db, "старая")
+        save(self.db, "свежая")
+        config = FakeConfig(self.db, ["из переменной"])
+
+        self.assertEqual(
+            sessions_for(config), ["свежая", "старая", "из переменной"]
+        )

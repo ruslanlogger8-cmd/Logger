@@ -2611,10 +2611,15 @@ async def admin_userbot(callback: CallbackQuery, sales: SalesBot) -> None:
             "перезапустится и возьмёт запасную строку из SESSION_STRING."
         )
 
-    from sales.session_setup import load_saved
+    from sales.session_setup import load_all
 
-    if load_saved(sales.storage_path):
-        lines.append(f"{badge(sales, 'note')} Строка сессии лежит на диске")
+    saved = load_all(sales.storage_path)
+    if saved:
+        spare = len(saved) - 1
+        lines.append(
+            f"{badge(sales, 'note')} Строка сессии на диске"
+            + (f", запасных ещё {spare}" if spare > 0 else "")
+        )
 
     try:
         from session_guard import describe
