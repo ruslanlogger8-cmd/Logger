@@ -109,6 +109,17 @@ mommy mama sister daughter wifey miss lady madam
 сестра дочь дочка жена мама мамочка красотка милашка куколка
 """
 
+# Прямые указания на мужчину: одно такое слово отменяет женское совпадение
+MALE_WORDS = """
+boy boys man men guy guys bro brother husband daddy dad father son king sir
+mister mr dude papa
+парень пацан мужчина мужик бро брат братан муж папа папочка отец сын дед
+дядя король господин
+"""
+
+# Женские значки в имени и «о себе»: у девушек они стоят чаще, чем у кого-либо
+FEMALE_EMOJI = "🌸🌷🌺🌹💐🎀👑👸💅💄💋💖💕💗🩷🦋🧸🍒🍓🐱🐰✨"
+
 # Слова, которые начинаются как женское имя, но женскими не являются:
 # Влад (от «Влада»), Руслан (от «Руслана»), «наставник» (от «Настя») и такое же.
 NOT_FEMALE = """
@@ -271,7 +282,7 @@ def is_russian(*values: str) -> bool:
     return False
 
 
-MALE_NAMES = _words(MALE_LATIN) | _words(MALE_CYRILLIC)
+MALE_NAMES = _words(MALE_LATIN) | _words(MALE_CYRILLIC) | _words(MALE_WORDS)
 _MALE_BY_LENGTH = _by_length(MALE_NAMES)
 
 # Слова, которые кончаются как женская фамилия, но фамилией не являются
@@ -324,6 +335,8 @@ def is_female(*values: str, surnames: bool = False) -> bool:
     """
     found = False
     for value in values:
+        if any(sign in (value or "") for sign in FEMALE_EMOJI):
+            found = True  # 🌸 и 👑 в имени ставят себе не мужчины
         for token in tokens(value):
             if token in EXCEPTIONS:
                 continue

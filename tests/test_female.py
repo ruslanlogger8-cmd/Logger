@@ -102,3 +102,33 @@ class PhotoFilterTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StrictGirlsTest(unittest.TestCase):
+    """Тема «Девочки» — только девушки: мужское слово всё отменяет."""
+
+    def test_male_word_beats_female_name(self) -> None:
+        from names import is_female
+
+        self.assertFalse(is_female("Настя", "я парень, продаю подарки"))
+        self.assertFalse(is_female("bro_nastya"))
+        self.assertFalse(is_female("Алина", "мой муж подарил"))
+
+    def test_plain_male_words_are_male(self) -> None:
+        from names import is_male
+
+        for value in ("мужик", "пацан", "boy", "husband", "дядя"):
+            self.assertTrue(is_male(value), value)
+
+    def test_female_emoji_counts_as_a_sign(self) -> None:
+        from names import is_female
+
+        self.assertTrue(is_female("🌸"), "цветочек в имени ставят девушки")
+        self.assertTrue(is_female("👑 kris"))
+        self.assertFalse(is_female("🌸", "я парень"), "но мужское слово сильнее")
+
+    def test_ordinary_nicks_are_not_girls(self) -> None:
+        from names import is_female
+
+        for value in ("nftshop", "trader777", "Sasha", "Kris"):
+            self.assertFalse(is_female(value), value)
