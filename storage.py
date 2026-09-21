@@ -324,11 +324,15 @@ class Storage:
         )
         self.conn.commit()
 
-    def gift_shown_recently(self, title: str, hours: int = 24) -> bool:
+    def gift_shown_recently(
+        self, title: str, hours: int = 24, profile: str = ""
+    ) -> bool:
         """Уходила ли карточка такого же подарка за последние часы.
 
         Слаг у каждого экземпляра свой, но человеку в ленте десять одинаковых
         «Pet Snake» подряд выглядят как спам — поэтому смотрим на название.
+        `profile` сужает вопрос до одной темы: в соседней тот же подарок
+        никому не мозолит глаза.
         """
         title = (title or "").strip().lower()
         if not title:
@@ -336,6 +340,13 @@ class Storage:
         cutoff = (
             datetime.now(timezone.utc) - timedelta(hours=hours)
         ).isoformat(timespec="seconds")
+        if profile:
+            row = self.conn.execute(
+                "SELECT 1 FROM lot_signals WHERE lower(title) = ? AND created_at > ?"
+                " AND profile = ? LIMIT 1",
+                (title, cutoff, profile),
+            ).fetchone()
+            return row is not None
         row = self.conn.execute(
             "SELECT 1 FROM lot_signals WHERE lower(title) = ? AND created_at > ?"
             " LIMIT 1",
