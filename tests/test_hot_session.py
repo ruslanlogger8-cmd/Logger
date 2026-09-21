@@ -1,4 +1,4 @@
-"""Сессию добыли через бота — обход поднимается без перезапуска."""
+"""Юзербот поднимается в стороне от старта: бот отвечает сразу."""
 from __future__ import annotations
 
 import asyncio
@@ -40,93 +40,100 @@ class FakeSales:
         self.market = market
 
 
-class WaiterTest(unittest.TestCase):
-    """Проверяем сам цикл ожидания: до строки он ничего не поднимает."""
+class FakeLock:
+    def __init__(self) -> None:
+        self.taken = False
+        self._task = None
 
+    async def acquire(self) -> None:
+        self.taken = True
+
+
+class BringUpTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.db = Path(self.tmp.name) / "gifts.db"
         self.config = SimpleNamespace(
-            db_path=self.db, api_id=1, api_hash="hash",
-            stars_per_ton=200, min_floor_ton=0, min_floor_stars=0,
+            db_path=self.db, api_id=1, api_hash="hash", session_strings=[],
+            startup_delay=0, stars_per_ton=200, min_floor_ton=0, min_floor_stars=0,
         )
+        self.notifier = FakeNotifier()
+        self.sales = FakeSales()
+        self.lock = FakeLock()
 
-    def _run(self, rounds: int):
+    def _run(self, rounds: int = 2):
         calls = {"n": 0}
+        original = asyncio.sleep
 
         async def fast_sleep(_seconds):
             calls["n"] += 1
             if calls["n"] > rounds:
                 raise asyncio.CancelledError
 
-        original = asyncio.sleep
         asyncio.sleep = fast_sleep
-        sales = FakeSales()
-        notifier = FakeNotifier()
         try:
             with self.assertRaises(asyncio.CancelledError):
-                asyncio.run(main._await_session(
-                    self.config, None, notifier, FakeEmoji(), [], sales
+                asyncio.run(main._bring_up_userbot(
+                    self.config, None, self.notifier, FakeEmoji(), [], self.sales,
+                    self.lock,
                 ))
         finally:
             asyncio.sleep = original
-        return sales, notifier
 
-    def test_waits_quietly_while_there_is_no_session(self) -> None:
-        sales, notifier = self._run(rounds=3)
+    def test_lock_is_taken_here_not_on_startup(self) -> None:
+        self._run()
+        self.assertTrue(self.lock.taken, "метку берём в этой работе")
 
-        self.assertIsNone(sales.resolver, "поднимать нечего")
-        self.assertFalse(notifier.texts, "и молчим, пока ждём")
+    def test_without_a_session_it_waits_and_says_so_once(self) -> None:
+        self._run(rounds=3)
 
-    def test_saved_string_is_picked_up(self) -> None:
-        """Строка на диске — её пробуют поднять (телефон подключить не дадут)."""
+        self.assertIsNone(self.sales.market, "обход не поднимали")
+        self.assertEqual(len(self.notifier.texts), 1, "сказали один раз")
+        self.assertIn("/session", self.notifier.texts[0])
+
+    def test_saved_string_is_tried(self) -> None:
+        """Строка на диске идёт в дело — до подключения в тестах не доходит."""
         save(self.db, "1Abc" + "x" * 40)
-        sales, _ = self._run(rounds=2)
+        self._run()
 
-        # telethon в тестах не установлен, поэтому до подключения не доходит —
-        # важно, что цикл вообще берётся за строку, а не игнорирует её
-        self.assertIsNone(sales.market)
+        self.assertIsNone(self.sales.resolver, "telethon в тестах нет")
 
 
-class NoSecondClientTest(unittest.TestCase):
-    """Обход уже идёт — вторую сессию на ту же строку не поднимаем.
+class LockTakenOnceTest(unittest.TestCase):
+    """Работа перезапустилась — метку заново не берём: ждали бы самих себя."""
 
-    Второй клиент с тем же ключом — это два IP, и Telegram ключ отзывает.
-    """
-
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.db = Path(self.tmp.name) / "gifts.db"
-        save(self.db, "1Abc" + "x" * 40)
-        self.config = SimpleNamespace(
-            db_path=self.db, api_id=1, api_hash="hash",
-            stars_per_ton=200, min_floor_ton=0, min_floor_stars=0,
+    def test_second_run_does_not_wait_for_itself(self) -> None:
+        lock = FakeLock()
+        lock._task = object()  # метка уже наша
+        config = SimpleNamespace(
+            db_path=Path("/nonexistent/gifts.db"), api_id=1, api_hash="x",
+            session_strings=[], startup_delay=0, stars_per_ton=200,
+            min_floor_ton=0, min_floor_stars=0,
         )
-
-    def test_running_market_is_left_alone(self) -> None:
-        sales = FakeSales()
-        sales.market = object()  # обход уже поднят
-        notifier = FakeNotifier()
         calls = {"n": 0}
         original = asyncio.sleep
 
         async def fast_sleep(_seconds):
             calls["n"] += 1
-            if calls["n"] > 3:
-                raise asyncio.CancelledError
+            raise asyncio.CancelledError
 
         asyncio.sleep = fast_sleep
         try:
             with self.assertRaises(asyncio.CancelledError):
-                asyncio.run(main._await_session(
-                    self.config, None, notifier, FakeEmoji(), [], sales
+                asyncio.run(main._bring_up_userbot(
+                    config, None, FakeNotifier(), FakeEmoji(), [], FakeSales(), lock
                 ))
         finally:
             asyncio.sleep = original
 
-        self.assertIsNone(sales.resolver, "второй клиент не создавался")
+        self.assertFalse(lock.taken, "повторно метку не брали")
+
+
+class TrySessionsTest(unittest.TestCase):
+    def test_nothing_to_try(self) -> None:
+        config = SimpleNamespace(api_id=1, api_hash="x")
+        self.assertIsNone(asyncio.run(main._try_sessions(config, [])))
 
 
 class LoginKeepsProcessAliveTest(unittest.TestCase):

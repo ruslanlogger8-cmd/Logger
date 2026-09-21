@@ -26,7 +26,7 @@ logging.basicConfig(
 logger = logging.getLogger("main")
 
 # Метка сборки: по ней в логе и в чате видно, какой код реально задеплоен
-VERSION = "21.09 v96 (подарок в тему приходит один раз, навсегда)"
+VERSION = "21.09 v97 (бот отвечает сразу, юзербот поднимается в стороне)"
 
 
 # Проверки при старте шлют сообщения в чат. При перезапуске раз в минуту это
@@ -99,60 +99,19 @@ async def run() -> None:
         if _due(storage, "check:decoration"):
             await _check_decoration(notifier, emoji)
 
+        # Юзербот поднимается отдельной работой: ожидание метки прошлого
+        # контейнера и вход в аккаунт занимают минуты, а бот, админка и
+        # заявки должны отвечать сразу. Раньше всё это ждало на старте —
+        # и логгер выглядел спящим
         owner_checker = None
         userbot = None
         session_lock = None
         if config.owner_filter or config.market_mode:
-            from telethon import TelegramClient  # импорт только когда нужен userbot
-
-            from owner_filter import OwnerChecker
-
             from session_lock import SessionLock
 
             # Метку кладём рядом с базой: на хостинге это volume, общий для
             # старого и нового контейнера при редеплое
             session_lock = SessionLock(config.db_path.parent / "session.lock")
-            await session_lock.acquire()
-
-            # Без общего volume метку прошлого контейнера не видно, поэтому
-            # просто выжидаем, пока хостинг добьёт старый процесс
-            if config.startup_delay > 0:
-                logger.info(
-                    "Жду %.0fs перед подключением userbot, чтобы разойтись "
-                    "со старым контейнером", config.startup_delay,
-                )
-                await asyncio.sleep(config.startup_delay)
-
-            userbot, problem = await _open_userbot(config, TelegramClient)
-
-            if problem is None:
-                me = await userbot.get_me()
-                logger.info("Userbot: @%s", me.username or me.id)
-                # Telegram сам гасит сеансы, которыми давно не пользовались:
-                # логгер сидит тихо и попадает под это правило
-                from session_guard import keep_sessions
-
-                await keep_sessions(userbot)
-                owner_checker = OwnerChecker(userbot)
-            else:
-                # Userbot не поднялся — не роняем логгер, работаем без его фильтров
-                logger.error("Userbot недоступен: %s", problem)
-                userbot = None
-                await notifier.send_text(
-                    f"{emoji.render('warn')} Userbot не подключился: {problem}\n\n"
-                    "Фильтры по владельцу и по цене коллекции отключены."
-                )
-                if config.market_mode and not config.upgrades_mode:
-                    # Логов не будет, но бот продажи и админка работают: иначе
-                    # из-за умершей сессии падало вообще всё
-                    logger.error(
-                        "Логи выключены: без userbot маркет не обойти. "
-                        "Войди в аккаунт логгера через бота: /session"
-                    )
-                    await notifier.send_text(
-                        f"{emoji.render('warn')} Логи выключены, пока нет сессии.\n"
-                        "Войди в аккаунт логгера прямо здесь: /session"
-                    )
 
         if _due(storage, "check:startup", 1):
             await notifier.send_text(_startup_text(config, emoji, (seen, sent)))
@@ -193,23 +152,13 @@ async def run() -> None:
         # роняем весь логгер из-за одной
         jobs: list[tuple[str, object]] = []
         market = None
-        if userbot is not None:
-            jobs.append((
-                "связь userbot",
-                lambda: _keepalive(userbot, notifier, emoji, config),
-            ))
         if config.upgrades_mode:
             watcher = GiftWatcher(
                 config, client, storage, notifier, owner_checker, floor_prices
             )
             jobs.append(("апгрейды", watcher.run))
-        if config.market_mode and userbot is not None:
-            market, market_jobs = _market_jobs(
-                userbot, config, storage, notifier, emoji, owner_checker,
-                floor_prices, profiles,
-            )
-            jobs.extend(market_jobs)
 
+        sales = None
         if config.sales_mode or config.claim_mode:
             from sales.bot import SalesBot
 
@@ -219,24 +168,17 @@ async def run() -> None:
             sales.attach_profiles(profiles)
             # Пока VIP-место занято, карточки в группе идут без ника и ссылки
             notifier.attach_vip(sales.store)
-            if userbot is not None:
-                # Искать людей по @нику умеет только userbot — боту Telegram
-                # такого не даёт
-                sales.attach_resolver(userbot)
-            if market is not None:
-                # Счётчики обхода: по ним в панели видно, почему логов нет
-                sales.attach_market(market)
             jobs.append(("бот продаж", sales.run))
 
-            if config.market_mode and userbot is None:
-                # Сессии нет — ждём, пока её добудут через бота, и поднимаем
-                # обход прямо на ходу, без перезапуска
-                jobs.append((
-                    "ожидание сессии",
-                    lambda: _await_session(
-                        config, storage, notifier, emoji, profiles, sales
-                    ),
-                ))
+        if config.market_mode:
+            # Юзербот и обход поднимутся, как только освободится метка и
+            # найдётся живая строка: бот в это время уже отвечает
+            jobs.append((
+                "подключение userbot",
+                lambda: _bring_up_userbot(
+                    config, storage, notifier, emoji, profiles, sales, session_lock
+                ),
+            ))
 
         try:
             await asyncio.gather(*(
@@ -275,83 +217,121 @@ def _market_jobs(
 SESSION_WAIT_INTERVAL = 20
 
 
-async def _await_session(config, storage, notifier, emoji, profiles, sales):
-    """Логи без сессии не идут — ждём, когда её добудут через бота.
+async def _bring_up_userbot(
+    config, storage, notifier, emoji, profiles, sales, session_lock=None
+):
+    """Поднять юзербот и обход — в стороне от старта.
 
-    Раньше после входа процесс выходил, чтобы подняться уже с сессией. Хостинг
-    считает такие выходы падениями и после нескольких перестаёт поднимать —
-    бот замолкал совсем. Поэтому обход запускаем на ходу, не перезапускаясь.
+    Ждать тут приходится долго: метку прошлого контейнера, паузу редеплоя, а
+    то и живую строку сессии, которую добудут через бота. Раньше всё это
+    висело на старте, и логгер выглядел спящим — молчал и бот, и админка.
+    Теперь ждём здесь, а бот отвечает с первой секунды.
     """
-    from sales.session_setup import load_saved
+    from sales.session_setup import sessions_for
 
-    tried: set[str] = set()
+    if session_lock is not None and getattr(session_lock, "_task", None) is None:
+        # Второй раз метку не берём: она уже наша, и ждать пришлось бы самого себя
+        await session_lock.acquire()
+    if config.startup_delay > 0:
+        logger.info(
+            "Жду %.0fs перед подключением userbot, чтобы разойтись со старым "
+            "контейнером", config.startup_delay,
+        )
+        await asyncio.sleep(config.startup_delay)
+
+    told = False
     while True:
+        userbot = await _try_sessions(config, sessions_for(config))
+        if userbot is not None:
+            break
+
+        if not told:
+            told = True
+            logger.error(
+                "Живой сессии нет: логи выключены, пока не войдёшь через бота"
+            )
+            with suppress(Exception):
+                await notifier.send_text(
+                    f"{emoji.render('warn')} Логи выключены: живой сессии нет.\n"
+                    "Войди в аккаунт логгера в боте: /session"
+                )
         await asyncio.sleep(SESSION_WAIT_INTERVAL)
 
-        if getattr(sales, "market", None) is not None:
-            continue  # обход уже идёт, второй клиент на ту же строку не нужен
+    me = await userbot.get_me()
+    logger.info("Userbot: @%s", me.username or me.id)
+    from session_guard import keep_sessions
 
-        raw = load_saved(config.db_path)
-        if not raw or raw in tried:
-            continue
-        tried.add(raw)
+    await keep_sessions(userbot)
 
-        logger.info("Появилась сессия — поднимаю обход без перезапуска")
+    from owner_filter import OwnerChecker
+
+    owner_checker = OwnerChecker(userbot)
+    floor_prices = None
+    if any(p.min_floor_ton > 0 or p.wants_value_ton() for p in profiles) or (
+        config.min_floor_ton > 0 or config.min_floor_stars > 0
+    ):
+        from floor_price import FloorPrices
+
+        floor_prices = FloorPrices(userbot, config.stars_per_ton)
+        await floor_prices.load_catalog()
+
+    market, jobs = _market_jobs(
+        userbot, config, storage, notifier, emoji, owner_checker,
+        floor_prices, profiles,
+    )
+    if sales is not None:
+        # Искать людей по @нику умеет только userbot — боту Telegram нельзя
+        sales.attach_resolver(userbot)
+        sales.attach_market(market)
+    jobs.append((
+        "связь userbot", lambda: _keepalive(userbot, notifier, emoji, config)
+    ))
+    for name, factory in jobs:
+        asyncio.create_task(_supervise(name, factory, notifier, emoji))
+
+    with suppress(Exception):
+        await notifier.send_text(
+            f"{emoji.render('ok')} Сессия принята — логи пошли."
+        )
+    # Выходить нельзя: присмотр поднял бы эту работу заново, и она взяла бы ту
+    # же строку вторым клиентом — два IP на одном ключе Telegram не прощает
+    while True:
+        await asyncio.sleep(SESSION_WAIT_INTERVAL * 30)
+
+
+async def _try_sessions(config, strings):
+    """Первая строка, на которой вышло подключиться. None — ни одна не живая."""
+    if not strings:
+        return None
+
+    try:
+        from telethon import TelegramClient
+        from telethon.sessions import StringSession
+    except Exception as exc:  # без telethon обход невозможен, но ждать не мешает
+        logger.warning("Нет telethon: %s", exc)
+        return None
+
+    for index, raw in enumerate(strings, 1):
+        userbot = TelegramClient(
+            StringSession(raw), config.api_id, config.api_hash, **CLIENT_SETTINGS
+        )
         try:
-            from telethon import TelegramClient
-            from telethon.sessions import StringSession
-
-            userbot = TelegramClient(
-                StringSession(raw), config.api_id, config.api_hash, **CLIENT_SETTINGS
-            )
             problem = await _connect_userbot(userbot)
-        except Exception as exc:  # ждать дальше важнее, чем упасть здесь
-            logger.warning("Сессию поднять не вышло: %s", exc)
-            continue
-        if problem is not None:
-            logger.warning("Новая сессия не подошла: %s", problem)
+        except Exception as exc:
+            logger.warning("Строка №%s не поднялась: %s", index, exc)
             with suppress(Exception):
                 await userbot.disconnect()
             continue
 
-        me = await userbot.get_me()
-        logger.info("Userbot: @%s", me.username or me.id)
-        from session_guard import keep_sessions
+        if problem is None:
+            if index > 1:
+                logger.warning("Основная строка мертва, работаю на запасной №%s", index)
+            return userbot
 
-        await keep_sessions(userbot)
-
-        from owner_filter import OwnerChecker
-
-        owner_checker = OwnerChecker(userbot)
-        floor_prices = None
-        if any(p.min_floor_ton > 0 or p.wants_value_ton() for p in profiles) or (
-            config.min_floor_ton > 0 or config.min_floor_stars > 0
-        ):
-            from floor_price import FloorPrices
-
-            floor_prices = FloorPrices(userbot, config.stars_per_ton)
-            await floor_prices.load_catalog()
-
-        market, jobs = _market_jobs(
-            userbot, config, storage, notifier, emoji, owner_checker,
-            floor_prices, profiles,
-        )
-        sales.attach_resolver(userbot)
-        sales.attach_market(market)
-        jobs.append((
-            "связь userbot", lambda: _keepalive(userbot, notifier, emoji, config)
-        ))
-        for name, factory in jobs:
-            asyncio.create_task(_supervise(name, factory, notifier, emoji))
-
-        await notifier.send_text(
-            f"{emoji.render('ok')} Сессия принята — логи пошли."
-        )
-        # Выходить нельзя: присмотр поднял бы ожидание заново, оно взяло бы ту
-        # же строку вторым клиентом — а это два IP на одном ключе и отозванная
-        # сессия. Поэтому задача остаётся жить и больше ничего не делает
-        while True:
-            await asyncio.sleep(SESSION_WAIT_INTERVAL * 30)
+        logger.warning("Строка №%s: %s", index, problem)
+        with suppress(Exception):
+            await userbot.disconnect()
+    return None
 
 
 # Пауза перед повторным запуском упавшей работы: растёт, но не бесконечно
@@ -544,41 +524,6 @@ CLIENT_SETTINGS = {
     "timeout": 30,
     "auto_reconnect": True,
 }
-
-
-async def _open_userbot(config, TelegramClient):
-    """Перебираем сессии из SESSION_STRING и берём первую живую.
-
-    Одну строку нельзя гонять в двух местах сразу — Telegram убьёт ключ. Поэтому
-    держи запасные: своя для ручных запусков, отдельная для логгера.
-    """
-    from sales.session_setup import sessions_for
-
-    strings = sessions_for(config)  # первой идёт добытая через бота
-    sessions: list = []
-    if strings:
-        from telethon.sessions import StringSession
-
-        sessions = [StringSession(raw) for raw in strings]
-    else:
-        sessions = [config.session_name]  # файл сессии рядом с кодом
-
-    last_problem = "нет сессий"
-    for index, session in enumerate(sessions, 1):
-        userbot = TelegramClient(
-            session, config.api_id, config.api_hash, **CLIENT_SETTINGS
-        )
-        problem = await _connect_userbot(userbot)
-        if problem is None:
-            if index > 1:
-                logger.warning("Основная сессия не поднялась, работаю на запасной №%s", index)
-            return userbot, None
-
-        logger.warning("Сессия №%s: %s", index, problem)
-        last_problem = problem
-        await userbot.disconnect()
-
-    return None, last_problem
 
 
 KEEPALIVE_INTERVAL = 240  # раз в четыре минуты дёргаем связь, чтобы не засыпала
