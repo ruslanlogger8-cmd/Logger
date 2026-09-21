@@ -26,7 +26,7 @@ logging.basicConfig(
 logger = logging.getLogger("main")
 
 # Метка сборки: по ней в логе и в чате видно, какой код реально задеплоен
-VERSION = "20.09 v93 (тема девочек строже: мужские слова и женские значки)"
+VERSION = "21.09 v94 (ожидание сессии больше не поднимает второй клиент)"
 
 
 # Проверки при старте шлют сообщения в чат. При перезапуске раз в минуту это
@@ -288,6 +288,9 @@ async def _await_session(config, storage, notifier, emoji, profiles, sales):
     while True:
         await asyncio.sleep(SESSION_WAIT_INTERVAL)
 
+        if getattr(sales, "market", None) is not None:
+            continue  # обход уже идёт, второй клиент на ту же строку не нужен
+
         raw = load_saved(config.db_path)
         if not raw or raw in tried:
             continue
@@ -344,7 +347,11 @@ async def _await_session(config, storage, notifier, emoji, profiles, sales):
         await notifier.send_text(
             f"{emoji.render('ok')} Сессия принята — логи пошли."
         )
-        return
+        # Выходить нельзя: присмотр поднял бы ожидание заново, оно взяло бы ту
+        # же строку вторым клиентом — а это два IP на одном ключе и отозванная
+        # сессия. Поэтому задача остаётся жить и больше ничего не делает
+        while True:
+            await asyncio.sleep(SESSION_WAIT_INTERVAL * 30)
 
 
 # Пауза перед повторным запуском упавшей работы: растёт, но не бесконечно

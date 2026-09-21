@@ -89,6 +89,46 @@ class WaiterTest(unittest.TestCase):
         self.assertIsNone(sales.market)
 
 
+class NoSecondClientTest(unittest.TestCase):
+    """Обход уже идёт — вторую сессию на ту же строку не поднимаем.
+
+    Второй клиент с тем же ключом — это два IP, и Telegram ключ отзывает.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / "gifts.db"
+        save(self.db, "1Abc" + "x" * 40)
+        self.config = SimpleNamespace(
+            db_path=self.db, api_id=1, api_hash="hash",
+            stars_per_ton=200, min_floor_ton=0, min_floor_stars=0,
+        )
+
+    def test_running_market_is_left_alone(self) -> None:
+        sales = FakeSales()
+        sales.market = object()  # обход уже поднят
+        notifier = FakeNotifier()
+        calls = {"n": 0}
+        original = asyncio.sleep
+
+        async def fast_sleep(_seconds):
+            calls["n"] += 1
+            if calls["n"] > 3:
+                raise asyncio.CancelledError
+
+        asyncio.sleep = fast_sleep
+        try:
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(main._await_session(
+                    self.config, None, notifier, FakeEmoji(), [], sales
+                ))
+        finally:
+            asyncio.sleep = original
+
+        self.assertIsNone(sales.resolver, "второй клиент не создавался")
+
+
 class LoginKeepsProcessAliveTest(unittest.TestCase):
     def test_login_does_not_kill_the_process(self) -> None:
         """Выход после входа хостинг считал падением — так бот и замолкал."""
