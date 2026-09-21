@@ -26,7 +26,7 @@ logging.basicConfig(
 logger = logging.getLogger("main")
 
 # Метка сборки: по ней в логе и в чате видно, какой код реально задеплоен
-VERSION = "21.09 v97 (бот отвечает сразу, юзербот поднимается в стороне)"
+VERSION = "21.09 v98 (логгер говорит в личку, почему логов нет)"
 
 
 # Проверки при старте шлют сообщения в чат. При перезапуске раз в минуту это
@@ -239,22 +239,23 @@ async def _bring_up_userbot(
         )
         await asyncio.sleep(config.startup_delay)
 
-    told = False
+    told = ""
     while True:
-        userbot = await _try_sessions(config, sessions_for(config))
+        userbot, problem = await _try_sessions(config, sessions_for(config))
         if userbot is not None:
             break
 
-        if not told:
-            told = True
-            logger.error(
-                "Живой сессии нет: логи выключены, пока не войдёшь через бота"
+        # Причину говорим хозяину в личку бота: в группу он может и не смотреть,
+        # а без этого «логгер не работает» — и непонятно почему
+        if problem != told:
+            told = problem
+            logger.error("Живой сессии нет (%s): логи выключены", problem)
+            note = (
+                f"{emoji.render('warn')} <b>Логи выключены</b>\n\n"
+                f"{emoji.render('info')} {problem}\n"
+                f"{emoji.render('note')} Войди в аккаунт логгера: /session"
             )
-            with suppress(Exception):
-                await notifier.send_text(
-                    f"{emoji.render('warn')} Логи выключены: живой сессии нет.\n"
-                    "Войди в аккаунт логгера в боте: /session"
-                )
+            await _tell_admins(sales, config, notifier, note)
         await asyncio.sleep(SESSION_WAIT_INTERVAL)
 
     me = await userbot.get_me()
@@ -289,28 +290,44 @@ async def _bring_up_userbot(
     for name, factory in jobs:
         asyncio.create_task(_supervise(name, factory, notifier, emoji))
 
-    with suppress(Exception):
-        await notifier.send_text(
-            f"{emoji.render('ok')} Сессия принята — логи пошли."
-        )
+    nick = f"@{me.username}" if getattr(me, "username", "") else str(me.id)
+    await _tell_admins(
+        sales, config, notifier,
+        f"{emoji.render('ok')} <b>Сессия принята</b> — логи пошли ({nick})",
+    )
     # Выходить нельзя: присмотр поднял бы эту работу заново, и она взяла бы ту
     # же строку вторым клиентом — два IP на одном ключе Telegram не прощает
     while True:
         await asyncio.sleep(SESSION_WAIT_INTERVAL * 30)
 
 
+async def _tell_admins(sales, config, notifier, text: str) -> None:
+    """Сообщение хозяину: в личку бота, а если некуда — в группу."""
+    admins = list(getattr(config, "admin_ids", None) or [])
+    sent = False
+    if sales is not None and admins:
+        for admin in admins:
+            with suppress(Exception):
+                await sales._safe_send(admin, text, parse_mode="HTML")
+                sent = True
+    if not sent:
+        with suppress(Exception):
+            await notifier.send_text(text)
+
+
 async def _try_sessions(config, strings):
-    """Первая строка, на которой вышло подключиться. None — ни одна не живая."""
+    """(клиент, причина). Клиент None — ни одна строка не живая."""
     if not strings:
-        return None
+        return None, "строки сессии нет — вход ещё не делали"
 
     try:
         from telethon import TelegramClient
         from telethon.sessions import StringSession
     except Exception as exc:  # без telethon обход невозможен, но ждать не мешает
         logger.warning("Нет telethon: %s", exc)
-        return None
+        return None, f"нет telethon: {exc}"
 
+    problem = "строки сессии нет"
     for index, raw in enumerate(strings, 1):
         userbot = TelegramClient(
             StringSession(raw), config.api_id, config.api_hash, **CLIENT_SETTINGS
@@ -318,7 +335,8 @@ async def _try_sessions(config, strings):
         try:
             problem = await _connect_userbot(userbot)
         except Exception as exc:
-            logger.warning("Строка №%s не поднялась: %s", index, exc)
+            problem = f"{type(exc).__name__}: {exc}"
+            logger.warning("Строка №%s не поднялась: %s", index, problem)
             with suppress(Exception):
                 await userbot.disconnect()
             continue
@@ -326,12 +344,12 @@ async def _try_sessions(config, strings):
         if problem is None:
             if index > 1:
                 logger.warning("Основная строка мертва, работаю на запасной №%s", index)
-            return userbot
+            return userbot, ""
 
         logger.warning("Строка №%s: %s", index, problem)
         with suppress(Exception):
             await userbot.disconnect()
-    return None
+    return None, problem or "строка не подошла"
 
 
 # Пауза перед повторным запуском упавшей работы: растёт, но не бесконечно

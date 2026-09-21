@@ -131,9 +131,35 @@ class LockTakenOnceTest(unittest.TestCase):
 
 
 class TrySessionsTest(unittest.TestCase):
-    def test_nothing_to_try(self) -> None:
+    def test_nothing_to_try_says_why(self) -> None:
         config = SimpleNamespace(api_id=1, api_hash="x")
-        self.assertIsNone(asyncio.run(main._try_sessions(config, [])))
+        userbot, problem = asyncio.run(main._try_sessions(config, []))
+
+        self.assertIsNone(userbot)
+        self.assertIn("вход", problem, "причину говорим словами")
+
+
+class AdminIsToldTest(unittest.TestCase):
+    """Почему логов нет — хозяин узнаёт в личке бота, а не из логов хостинга."""
+
+    def test_reason_goes_to_the_admin(self) -> None:
+        sent = []
+
+        class Sales:
+            async def _safe_send(self, chat_id, text, **kw):
+                sent.append((chat_id, text))
+
+        config = SimpleNamespace(admin_ids=[7])
+        asyncio.run(main._tell_admins(Sales(), config, FakeNotifier(), "текст"))
+
+        self.assertEqual(sent, [(7, "текст")])
+
+    def test_without_admins_it_goes_to_the_chat(self) -> None:
+        notifier = FakeNotifier()
+        config = SimpleNamespace(admin_ids=[])
+        asyncio.run(main._tell_admins(None, config, notifier, "текст"))
+
+        self.assertEqual(notifier.texts, ["текст"])
 
 
 class LoginKeepsProcessAliveTest(unittest.TestCase):
