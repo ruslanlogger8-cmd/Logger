@@ -337,9 +337,12 @@ class Storage:
         title = (title or "").strip().lower()
         if not title:
             return False
+        # Ноль часов — подарок не повторяется вовсе: смотрим всю историю
         cutoff = (
-            datetime.now(timezone.utc) - timedelta(hours=hours)
-        ).isoformat(timespec="seconds")
+            (datetime.now(timezone.utc) - timedelta(hours=hours))
+            .isoformat(timespec="seconds")
+            if hours > 0 else "0000"
+        )
         if profile:
             row = self.conn.execute(
                 "SELECT 1 FROM lot_signals WHERE lower(title) = ? AND created_at > ?"

@@ -349,6 +349,10 @@ class MarketWatcher:
                 "иначе лоты за TON не отличить от звёздных"
             )
 
+    def _gift_repeat_hours(self) -> float:
+        """Через сколько часов тот же подарок снова можно. 0 — никогда."""
+        return float(getattr(self.config, "gift_repeat_hours", GIFT_REPEAT) or 0)
+
     def _tune_delay(self, spent: float) -> None:
         """Подбираем паузу между коллекциями по времени последнего запроса.
 
@@ -660,7 +664,7 @@ class MarketWatcher:
             fresh = [
                 p for p in candidates
                 if not self.storage.gift_shown_recently(
-                    listing.title, GIFT_REPEAT, p.name
+                    listing.title, self._gift_repeat_hours(), p.name
                 )
             ]
             if not fresh:

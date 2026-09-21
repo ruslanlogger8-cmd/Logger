@@ -73,7 +73,7 @@ def make_config(db_path: Path, owner_filter: bool = False) -> Config:
         claim_mode=False, claim_limit=3, claim_window=300, sales_mode=False, sales_bot_token="", tariffs_json="", invite_chat_id="1",
         admin_ids=[], backup_chat_id="", private_chat_id="", ton_wallet="", ton_api_url="", ton_api_key="",
         api_id=0, api_hash="", session_name="test", session_string="", session_strings=[],
-        profiles_json="", emoji_json="", brand="", button_text="Занять лот", timezone="UTC", silent=True, offer_discount=10, button_style="", startup_delay=0, stats_interval=0, diagnose=0, min_floor_stars=0, min_floor_ton=0, stars_per_ton=200, market_mode=False, market_backdrop_keywords=["black"], market_min_price=0, market_max_price=3000, market_interval=0, market_round_minutes=0, send_batch=5, send_interval=0,
+        profiles_json="", emoji_json="", brand="", button_text="Занять лот", timezone="UTC", silent=True, offer_discount=10, button_style="", startup_delay=0, stats_interval=0, diagnose=0, min_floor_stars=0, min_floor_ton=0, stars_per_ton=200, market_mode=False, market_backdrop_keywords=["black"], market_min_price=0, market_max_price=3000, market_interval=0, market_round_minutes=0, gift_repeat_hours=0, send_batch=5, send_interval=0,
         market_request_delay=0, upgrades_mode=True, only_stars=True, owner_lookup_limit=40, heartbeat_minutes=0, stale_days=3,
     )
 

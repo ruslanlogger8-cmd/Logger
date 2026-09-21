@@ -88,6 +88,7 @@ class Config:
     stale_days: int        # лот висит N суток и не продан; 0 — не напоминать
     market_interval: float
     market_round_minutes: float  # дольше круг не идёт: хвост уходит в следующий
+    gift_repeat_hours: float  # через сколько часов тот же подарок можно снова; 0 — никогда
     send_batch: int
     send_interval: float
     market_request_delay: float
@@ -198,6 +199,9 @@ def load_config() -> Config:
         # Круг длиннее этого — и живые коллекции ждут его часами. Хвост
         # не теряется: его обходит следующий круг
         market_round_minutes=float(os.environ.get("MARKET_ROUND_MINUTES", 6)),
+        # Один и тот же подарок в тему больше не возвращается. Если поток
+        # станет узким, GIFT_REPEAT_HOURS=6 вернёт повторы через шесть часов
+        gift_repeat_hours=float(os.environ.get("GIFT_REPEAT_HOURS", 0)),
         # Темп выдачи карточек: сколько штук и как часто
         send_batch=int(os.environ.get("SEND_BATCH", 10)),
         send_interval=float(os.environ.get("SEND_INTERVAL", 5)),

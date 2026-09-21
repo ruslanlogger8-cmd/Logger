@@ -70,6 +70,36 @@ class GiftRepeatTest(unittest.TestCase):
         sent = self._send(watcher, "PlushPepe-2", 2)
         self.assertEqual(sent, ["Дешёвые", "Все"])
 
+    def test_gift_never_comes_back(self) -> None:
+        """По умолчанию повтор не вернётся и через сутки — подарок один раз."""
+        watcher = self._watcher(json.dumps([{"name": "Все"}]))
+        self._send(watcher, "PlushPepe-1", 1)
+
+        # Отматываем историю на неделю назад — правило всё равно держит
+        self.storage.conn.execute(
+            "UPDATE lot_signals SET created_at = '2020-01-01T00:00:00+00:00'"
+        )
+        self.storage.conn.commit()
+        sent = self._send(watcher, "PlushPepe-9", 9)
+
+        self.assertEqual(sent, ["Все"], "тот же подарок больше не приходит")
+
+    def test_hours_setting_lets_it_return(self) -> None:
+        """GIFT_REPEAT_HOURS возвращает повторы, когда поток станет узким."""
+        from dataclasses import replace as replace_config
+
+        watcher = self._watcher(json.dumps([{"name": "Все"}]))
+        watcher.config = replace_config(watcher.config, gift_repeat_hours=6)
+        self._send(watcher, "PlushPepe-1", 1)
+
+        self.storage.conn.execute(
+            "UPDATE lot_signals SET created_at = '2020-01-01T00:00:00+00:00'"
+        )
+        self.storage.conn.commit()
+        sent = self._send(watcher, "PlushPepe-9", 9)
+
+        self.assertEqual(sent, ["Все", "Все"], "через шесть часов уже можно")
+
     def test_other_gift_goes_out_as_usual(self) -> None:
         watcher = self._watcher(json.dumps([{"name": "Все"}]))
 
