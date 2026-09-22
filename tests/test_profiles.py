@@ -395,7 +395,6 @@ class ProfileRoutingTest(unittest.TestCase):
         picky = [p for p in profiles if not p.stale]
 
         for topic in picky:
-            self.assertTrue(topic.russian_only, topic.name)
             self.assertEqual(topic.owner_gifts_range, (1, 3), topic.name)
             self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
             self.assertTrue(topic.only_stars, f"{topic.name}: за TON не покупаем")
@@ -403,6 +402,8 @@ class ProfileRoutingTest(unittest.TestCase):
             self.assertTrue(topic.no_traders, f"{topic.name}: трейдеров не берём")
             self.assertTrue(topic.free_messages, f"{topic.name}: писать бесплатно")
             self.assertFalse(topic.first_sale, topic.name)
+            # Язык продавца поток резал, а толку не давал: снято
+            self.assertFalse(topic.russian_only, topic.name)
             self.assertFalse(topic.has_photo, topic.name)
             self.assertFalse(topic.has_username, topic.name)
             self.assertFalse(topic.new_account, topic.name)

@@ -6,7 +6,6 @@
     "emoji": "🌸",
     "emoji_id": "",
     "only_stars": true,
-    "russian_only": true,
     "female_only": true,
     "vip_free": true,
     "owner_level": [
@@ -27,7 +26,6 @@
     "emoji": "💎",
     "emoji_id": "",
     "only_stars": true,
-    "russian_only": true,
     "vip_free": true,
     "owner_level": [
       0,
@@ -51,7 +49,6 @@
     "emoji": "💠",
     "emoji_id": "",
     "only_stars": true,
-    "russian_only": true,
     "vip_free": true,
     "owner_level": [
       0,
@@ -75,7 +72,6 @@
     "emoji": "🔷",
     "emoji_id": "",
     "only_stars": true,
-    "russian_only": true,
     "owner_level": [
       0,
       1
