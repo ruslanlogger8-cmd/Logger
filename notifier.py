@@ -101,6 +101,13 @@ class Notifier:
         self.premium_emoji = True  # уточняется probe() на старте
         self.vip_source = None  # база продаж: занято ли VIP-место
         self.private_chat_id = ""  # куда уходят лоты личных тем
+        # Служебные сообщения (запуск, сбои, отчёты) — хозяину в личку:
+        # в группе их читают все, а нужны они одному
+        self.service_chat_id = ""
+
+    def attach_service(self, chat_id) -> None:
+        """Куда слать служебные сообщения. Пусто — как раньше, в группу."""
+        self.service_chat_id = str(chat_id or "")
 
     def attach_private(self, chat_id) -> None:
         """Личка владельца: туда идут темы с пометкой private."""
@@ -261,7 +268,8 @@ class Notifier:
         if not self.premium_emoji:
             text = strip_custom_emoji(text)  # боту их слать нельзя, знаем со старта
         payload = {
-            "chat_id": chat_id or self.chat_id,
+            # Служебное уходит хозяину, карточки — туда, куда просят явно
+            "chat_id": chat_id or self.service_chat_id or self.chat_id,
             "text": text,
             "parse_mode": "HTML",
             "disable_web_page_preview": False,

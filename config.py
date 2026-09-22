@@ -107,6 +107,7 @@ class Config:
     admin_ids: list[int]
     backup_chat_id: str
     private_chat_id: str
+    service_chat_id: str  # куда слать служебные сообщения; пусто — хозяину
     ton_wallet: str
     ton_api_url: str
     ton_api_key: str
@@ -238,6 +239,8 @@ def load_config() -> Config:
         backup_chat_id=os.environ.get('BACKUP_CHAT_ID', '').strip(),
         # Куда слать лоты личных тем. Пусто — в личку первому админу
         private_chat_id=os.environ.get('PRIVATE_CHAT_ID', '').strip(),
+        # Служебные сообщения. Пусто — уходят хозяину в личку
+        service_chat_id=os.environ.get('SERVICE_CHAT_ID', '').strip(),
         ton_wallet=os.environ.get('TON_WALLET', '').strip(),
         ton_api_url=os.environ.get('TON_API_URL', '').strip(),
         ton_api_key=os.environ.get('TON_API_KEY', '').strip(),

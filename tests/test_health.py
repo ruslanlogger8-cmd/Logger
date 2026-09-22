@@ -195,3 +195,31 @@ class HeartbeatTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServiceChatTest(unittest.TestCase):
+    """Служебные сообщения идут хозяину в личку, а не в группу."""
+
+    def _notifier(self):
+        from notifier import Notifier
+
+        return Notifier(None, "123:abc", "-100500")
+
+    def test_service_chat_wins_over_the_group(self) -> None:
+        notifier = self._notifier()
+        notifier.attach_service(8135785574)
+
+        self.assertEqual(notifier.service_chat_id, "8135785574")
+
+    def test_without_it_everything_goes_to_the_group(self) -> None:
+        notifier = self._notifier()
+        self.assertEqual(notifier.service_chat_id, "")
+
+    def test_cards_still_go_where_asked(self) -> None:
+        """Карточку в тему шлют с явным chat_id — его перебивать нельзя."""
+        import inspect
+
+        from notifier import Notifier
+
+        source = inspect.getsource(Notifier.send_text)
+        self.assertIn("chat_id or self.service_chat_id or self.chat_id", source)

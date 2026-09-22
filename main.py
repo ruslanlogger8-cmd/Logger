@@ -26,7 +26,7 @@ logging.basicConfig(
 logger = logging.getLogger("main")
 
 # Метка сборки: по ней в логе и в чате видно, какой код реально задеплоен
-VERSION = "22.09 v100 (сессия умерла — обход встаёт на запасную сам)"
+VERSION = "22.09 v101 (служебные сообщения — хозяину в личку)"
 
 
 # Проверки при старте шлют сообщения в чат. При перезапуске раз в минуту это
@@ -89,6 +89,13 @@ async def run() -> None:
         notifier.attach_private(private_chat)
         if private_chat:
             logger.info("Личные темы шлю в чат %s", private_chat)
+
+        # Служебные сообщения — хозяину в личку. В группе они только мешают:
+        # там ждут карточки, а не «запущен», «сорвалось» и отчёты
+        service_chat = config.service_chat_id or private_chat
+        notifier.attach_service(service_chat)
+        if service_chat:
+            logger.info("Служебные сообщения шлю в чат %s", service_chat)
 
         try:
             username = await notifier.check()
