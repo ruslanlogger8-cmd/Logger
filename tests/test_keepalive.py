@@ -103,17 +103,30 @@ class KeepaliveTest(unittest.TestCase):
         self.assertEqual(userbot.connects, 0)
         self.assertGreater(userbot.pings, 0, "но связь всё равно дёргаем")
 
-    def test_revoked_session_restarts_the_logger(self) -> None:
-        """Отозванную сессию не оживить: выходим, чтобы взять запасную строку."""
+    def test_revoked_session_wakes_the_search(self) -> None:
+        """Отозванную сессию не оживить: зовём поиск живой строки."""
         userbot = FakeUserbot([AuthKeyDuplicatedError("dup")])
         notifier = FakeNotifier()
 
+        async def go():
+            dead = asyncio.Event()
+            await main._keepalive(userbot, notifier, FakeEmoji(), None, dead)
+            return dead.is_set()
+
+        with mock.patch.object(main, "KEEPALIVE_INTERVAL", 0):
+            woken = asyncio.run(go())
+
+        self.assertTrue(woken, "обход поднимут на другой строке")
+        self.assertEqual(len(notifier.texts), 1, "предупреждение одно")
+        self.assertIn("/session", notifier.texts[0])
+
+    def test_without_the_signal_it_still_exits(self) -> None:
+        """Старый путь на месте: без события выходим, хостинг поднимет заново."""
+        userbot = FakeUserbot([AuthKeyDuplicatedError("dup")])
+
         with mock.patch.object(main, "KEEPALIVE_INTERVAL", 0):
             with self.assertRaises(SystemExit):
-                asyncio.run(main._keepalive(userbot, notifier, FakeEmoji()))
-
-        self.assertEqual(len(notifier.texts), 1, "предупреждение одно")
-        self.assertIn("SESSION_STRING", notifier.texts[0])
+                asyncio.run(main._keepalive(userbot, FakeNotifier(), FakeEmoji()))
 
     def test_network_hiccup_is_not_reported(self) -> None:
         """Обрыв сети — обычное дело, тревожить хозяина незачем."""

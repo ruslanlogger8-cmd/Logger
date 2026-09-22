@@ -26,7 +26,7 @@ logging.basicConfig(
 logger = logging.getLogger("main")
 
 # Метка сборки: по ней в логе и в чате видно, какой код реально задеплоен
-VERSION = "21.09 v99 (повтор подарка — не чаще раза в 6 часов)"
+VERSION = "22.09 v100 (сессия умерла — обход встаёт на запасную сам)"
 
 
 # Проверки при старте шлют сообщения в чат. При перезапуске раз в минуту это
@@ -241,23 +241,48 @@ async def _bring_up_userbot(
 
     told = ""
     while True:
-        userbot, problem = await _try_sessions(config, sessions_for(config))
-        if userbot is not None:
-            break
+        userbot = None
+        while userbot is None:
+            userbot, problem = await _try_sessions(config, sessions_for(config))
+            if userbot is not None:
+                break
 
-        # Причину говорим хозяину в личку бота: в группу он может и не смотреть,
-        # а без этого «логгер не работает» — и непонятно почему
-        if problem != told:
-            told = problem
-            logger.error("Живой сессии нет (%s): логи выключены", problem)
-            note = (
-                f"{emoji.render('warn')} <b>Логи выключены</b>\n\n"
-                f"{emoji.render('info')} {problem}\n"
-                f"{emoji.render('note')} Войди в аккаунт логгера: /session"
-            )
-            await _tell_admins(sales, config, notifier, note)
+            # Причину говорим хозяину в личку бота: в группу он может и не
+            # смотреть, а без этого «логгер не работает» — и непонятно почему
+            if problem != told:
+                told = problem
+                logger.error("Живой сессии нет (%s): логи выключены", problem)
+                await _tell_admins(
+                    sales, config, notifier,
+                    f"{emoji.render('warn')} <b>Логи выключены</b>\n\n"
+                    f"{emoji.render('info')} {problem}\n"
+                    f"{emoji.render('note')} Войди в аккаунт логгера: /session",
+                )
+            await asyncio.sleep(SESSION_WAIT_INTERVAL)
+
+        told = ""
+        dead = asyncio.Event()
+        tasks = await _start_market(
+            userbot, config, storage, notifier, emoji, profiles, sales, dead
+        )
+
+        # Пока сессия жива, делать тут нечего. Умерла — гасим обход и идём
+        # искать живую строку: процесс при этом не умирает, бот отвечает
+        await dead.wait()
+        logger.warning("Сессия умерла — поднимаю обход на другой строке")
+        for task in tasks:
+            task.cancel()
+        with suppress(Exception):
+            await userbot.disconnect()
+        if sales is not None:
+            sales.attach_market(None)
         await asyncio.sleep(SESSION_WAIT_INTERVAL)
 
+
+async def _start_market(
+    userbot, config, storage, notifier, emoji, profiles, sales, dead
+) -> list:
+    """Поднять обход на живой сессии. Отдаём задачи, чтобы их можно было снять."""
     me = await userbot.get_me()
     logger.info("Userbot: @%s", me.username or me.id)
     from session_guard import keep_sessions
@@ -285,20 +310,20 @@ async def _bring_up_userbot(
         sales.attach_resolver(userbot)
         sales.attach_market(market)
     jobs.append((
-        "связь userbot", lambda: _keepalive(userbot, notifier, emoji, config)
+        "связь userbot",
+        lambda: _keepalive(userbot, notifier, emoji, config, dead),
     ))
-    for name, factory in jobs:
+    tasks = [
         asyncio.create_task(_supervise(name, factory, notifier, emoji))
+        for name, factory in jobs
+    ]
 
     nick = f"@{me.username}" if getattr(me, "username", "") else str(me.id)
     await _tell_admins(
         sales, config, notifier,
         f"{emoji.render('ok')} <b>Сессия принята</b> — логи пошли ({nick})",
     )
-    # Выходить нельзя: присмотр поднял бы эту работу заново, и она взяла бы ту
-    # же строку вторым клиентом — два IP на одном ключе Telegram не прощает
-    while True:
-        await asyncio.sleep(SESSION_WAIT_INTERVAL * 30)
+    return tasks
 
 
 async def _tell_admins(sales, config, notifier, text: str) -> None:
@@ -547,7 +572,7 @@ CLIENT_SETTINGS = {
 KEEPALIVE_INTERVAL = 240  # раз в четыре минуты дёргаем связь, чтобы не засыпала
 
 
-async def _keepalive(userbot, notifier, emoji, config=None) -> None:
+async def _keepalive(userbot, notifier, emoji, config=None, dead=None) -> None:
     """Держим userbot на связи и замечаем, когда сессия умерла.
 
     Молчащее соединение Telegram закрывает сам, а обход маркета в тихий час
@@ -581,14 +606,19 @@ async def _keepalive(userbot, notifier, emoji, config=None) -> None:
                 # Эту сессию уже не оживить. Но в SESSION_STRING можно держать
                 # несколько строк через запятую — перезапуск возьмёт следующую
                 # живую. Хостинг поднимает процесс сам, поэтому просто выходим
-                await notifier.send_text(
-                    f"{emoji.render('warn')} Сессия userbot отозвана "
-                    f"({name}).\n\n"
-                    "Перезапускаюсь: если в SESSION_STRING есть запасная "
-                    "строка, продолжу на ней. Иначе вставь новую."
-                )
-                logger.error("Сессия отозвана (%s), перезапускаюсь", name)
+                with suppress(Exception):
+                    await notifier.send_text(
+                        f"{emoji.render('warn')} Сессия userbot отозвана "
+                        f"({name}).\n\n"
+                        "Беру запасную строку. Если запасной нет — войди "
+                        "заново: /session"
+                    )
+                logger.error("Сессия отозвана (%s), ищу другую строку", name)
                 _drop_dead_session(userbot, config)
+                if dead is not None:
+                    # Процесс не роняем: обход поднимут заново на живой строке
+                    dead.set()
+                    return
                 raise SystemExit(1)
 
 
