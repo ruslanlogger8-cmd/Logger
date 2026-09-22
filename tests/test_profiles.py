@@ -400,10 +400,11 @@ class ProfileRoutingTest(unittest.TestCase):
             self.assertTrue(topic.only_stars, f"{topic.name}: за TON не покупаем")
             # Всё остальное снято: каждый лишний фильтр резал поток
             self.assertTrue(topic.no_traders, f"{topic.name}: трейдеров не берём")
-            self.assertTrue(topic.free_messages, f"{topic.name}: писать бесплатно")
             self.assertFalse(topic.first_sale, topic.name)
             # Язык продавца поток резал, а толку не давал: снято
             self.assertFalse(topic.russian_only, topic.name)
+            # Платные сообщения тоже сняты: они резали треть живых лотов
+            self.assertFalse(topic.free_messages, topic.name)
             self.assertFalse(topic.has_photo, topic.name)
             self.assertFalse(topic.has_username, topic.name)
             self.assertFalse(topic.new_account, topic.name)
