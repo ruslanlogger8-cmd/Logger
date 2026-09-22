@@ -187,11 +187,11 @@ class RepoConfigTest(unittest.TestCase):
         for topic in profiles:
             self.assertTrue(topic.only_stars, topic.name)
             self.assertFalse(topic.russian_only, f"{topic.name}: язык не режем")
-            self.assertEqual(topic.owner_gifts_range, (1, 3), topic.name)
+            self.assertEqual(topic.owner_gifts_range, (1, 5), topic.name)
             self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
             # Остальное сняли — поток важнее. Повтор продавца режется и без
             # флага, поэтому темам он больше не нужен
-            self.assertFalse(topic.free_messages, f"{topic.name}: платные не режем")
+            self.assertTrue(topic.free_messages, f"{topic.name}: писать бесплатно")
             self.assertTrue(topic.no_traders, topic.name)
             self.assertFalse(topic.first_sale, topic.name)
             self.assertFalse(topic.new_seller, topic.name)
