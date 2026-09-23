@@ -26,7 +26,7 @@ logging.basicConfig(
 logger = logging.getLogger("main")
 
 # Метка сборки: по ней в логе и в чате видно, какой код реально задеплоен
-VERSION = "22.09 v104 (подарков 1-5, писать бесплатно)"
+VERSION = "23.09 v105 (сторож сеансов: видно, кто убил сессию)"
 
 
 # Проверки при старте шлют сообщения в чат. При перезапуске раз в минуту это
@@ -320,6 +320,10 @@ async def _start_market(
         "связь userbot",
         lambda: _keepalive(userbot, notifier, emoji, config, dead),
     ))
+    jobs.append((
+        "сеансы аккаунта",
+        lambda: _watch_devices(userbot, notifier, emoji, sales, config),
+    ))
     tasks = [
         asyncio.create_task(_supervise(name, factory, notifier, emoji))
         for name, factory in jobs
@@ -382,6 +386,56 @@ async def _try_sessions(config, strings):
         with suppress(Exception):
             await userbot.disconnect()
     return None, problem or "строка не подошла"
+
+
+SESSION_WATCH_INTERVAL = 1800
+
+
+async def _watch_devices(userbot, notifier, emoji, sales, config) -> None:
+    """Следим за списком устройств аккаунта.
+
+    Сессию логгера убивает не код, а Telegram или чужая рука в «Устройствах».
+    Понять, что именно случилось и когда, из логов нельзя — поэтому смотрим
+    сами и говорим хозяину в личку: стало ли устройств меньше, появилось ли
+    новое, не сбросился ли срок авто-выхода.
+    """
+    from session_guard import describe
+
+    known = None
+    while True:
+        try:
+            state = await describe(userbot)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("Сеансы не прочитал: %s", exc)
+            await asyncio.sleep(SESSION_WATCH_INTERVAL)
+            continue
+
+        names = sorted(state.get("names") or [])
+        if known is not None and names != known:
+            left = [name for name in known if name not in names]
+            came = [name for name in names if name not in known]
+            logger.warning(
+                "Устройства аккаунта изменились: ушли %s, пришли %s",
+                left or "никто", came or "никто",
+            )
+            lines = [f"{emoji.render('warn')} <b>Сеансы аккаунта изменились</b>"]
+            if left:
+                lines.append(
+                    f"{emoji.render('revoke')} Пропали: {', '.join(left)}"
+                )
+            if came:
+                lines.append(
+                    f"{emoji.render('user')} Появились: {', '.join(came)}"
+                )
+            lines.append(
+                f"{emoji.render('info')} Сеансов сейчас: {state.get('count')}, "
+                f"авто-выход через {state.get('ttl_days')} дн."
+            )
+            await _tell_admins(sales, config, notifier, "\n".join(lines))
+        known = names
+        await asyncio.sleep(SESSION_WATCH_INTERVAL)
 
 
 # Пауза перед повторным запуском упавшей работы: растёт, но не бесконечно
