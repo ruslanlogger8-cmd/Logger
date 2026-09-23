@@ -2311,6 +2311,13 @@ def ad_review_keyboard(sales: "SalesBot", ad_id: int) -> dict:
     ]]}
 
 
+def login_markup(sales: "SalesBot"):
+    """Кнопка «Войти в аккаунт логгера» для сообщения о мёртвой сессии."""
+    return _as_markup({"inline_keyboard": [[
+        _button(sales, "link", "Войти в аккаунт логгера", callback_data="a:login")
+    ]]})
+
+
 def userbot_keyboard(sales: "SalesBot") -> dict:
     """Под экраном аккаунта: вход в него и возврат в панель."""
     return {"inline_keyboard": [
@@ -2524,19 +2531,34 @@ async def _login_done(message: Message, sales: SalesBot, client) -> None:
     path = save(sales.storage_path, session_string)
     logger.warning("Вошли в %s через бота, строка легла в %s", nick, path)
 
+    from sales.session_setup import load_all
+
+    spare = len(load_all(sales.storage_path)) - 1
+    tail = (
+        f"\n{badge(sales, 'star')} Запасных строк: {spare} — если эту "
+        "отзовут, логгер встанет на запасную сам."
+        if spare > 0 else
+        f"\n{badge(sales, 'warn')} Запасной строки нет. Войди ещё раз с "
+        "другого аккаунта — тогда отзыв этой логгер переживёт молча."
+    )
+    rows = [[_button(sales, "back", "В панель", callback_data="a:menu")]]
+    if spare <= 0:
+        rows.insert(0, [_button(
+            sales, "link", "Добавить запасную", callback_data="a:login"
+        )])
+
     await _reply(
         message.answer, sales,
         f"{badge(sales, 'ok')} <b>Вошли: {html.escape(nick)}</b>\n\n"
         f"{badge(sales, 'note')} Строка сохранена на диске — переживёт "
         "перезапуск, вписывать её никуда не надо.\n"
         f"{badge(sales, 'clock')} Логи пойдут сами в течение минуты, "
-        "перезапускать ничего не нужно.\n\n"
+        "перезапускать ничего не нужно.\n"
+        + tail + "\n\n"
         f"{badge(sales, 'info')} Сидеть в аккаунте с телефона можно. Главное — "
         "не завершай сеанс логгера в «Устройствах» и не запускай эту же "
         "строку где-то ещё.",
-        {"inline_keyboard": [[
-            _button(sales, "back", "В панель", callback_data="a:menu")
-        ]]},
+        {"inline_keyboard": rows},
     )
     # Процесс не трогаем: обход поднимется сам, как только увидит строку.
     # Раньше здесь был выход, и хостинг считал его падением — после нескольких

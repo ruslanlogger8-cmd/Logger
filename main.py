@@ -26,7 +26,7 @@ logging.basicConfig(
 logger = logging.getLogger("main")
 
 # Метка сборки: по ней в логе и в чате видно, какой код реально задеплоен
-VERSION = "23.09 v105 (сторож сеансов: видно, кто убил сессию)"
+VERSION = "23.09 v106 (вход одной кнопкой, запасная строка сама подхватится)"
 
 
 # Проверки при старте шлют сообщения в чат. При перезапуске раз в минуту это
@@ -263,7 +263,8 @@ async def _bring_up_userbot(
                     sales, config, notifier,
                     f"{emoji.render('warn')} <b>Логи выключены</b>\n\n"
                     f"{emoji.render('info')} {problem}\n"
-                    f"{emoji.render('note')} Войди в аккаунт логгера: /session",
+                    f"{emoji.render('note')} Жми кнопку — и логи вернутся.",
+                    login=True,
                 )
             await asyncio.sleep(SESSION_WAIT_INTERVAL)
 
@@ -337,14 +338,27 @@ async def _start_market(
     return tasks
 
 
-async def _tell_admins(sales, config, notifier, text: str) -> None:
-    """Сообщение хозяину: в личку бота, а если некуда — в группу."""
+async def _tell_admins(sales, config, notifier, text: str, login: bool = False):
+    """Сообщение хозяину: в личку бота, а если некуда — в группу.
+
+    `login` добавляет кнопку входа: когда сессия умерла, лечится это одним
+    нажатием, а не поиском команды в переписке.
+    """
     admins = list(getattr(config, "admin_ids", None) or [])
+    markup = None
+    if login and sales is not None:
+        with suppress(Exception):
+            from sales.bot import login_markup
+
+            markup = login_markup(sales)
+
     sent = False
     if sales is not None and admins:
         for admin in admins:
             with suppress(Exception):
-                await sales._safe_send(admin, text, parse_mode="HTML")
+                await sales._safe_send(
+                    admin, text, parse_mode="HTML", reply_markup=markup
+                )
                 sent = True
     if not sent:
         with suppress(Exception):

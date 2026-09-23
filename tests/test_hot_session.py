@@ -90,7 +90,7 @@ class BringUpTest(unittest.TestCase):
 
         self.assertIsNone(self.sales.market, "обход не поднимали")
         self.assertEqual(len(self.notifier.texts), 1, "сказали один раз")
-        self.assertIn("/session", self.notifier.texts[0])
+        self.assertIn("Логи выключены", self.notifier.texts[0])
 
     def test_saved_string_is_tried(self) -> None:
         """Строка на диске идёт в дело — до подключения в тестах не доходит."""
@@ -98,6 +98,19 @@ class BringUpTest(unittest.TestCase):
         self._run()
 
         self.assertIsNone(self.sales.resolver, "telethon в тестах нет")
+
+
+class LoginButtonTest(unittest.TestCase):
+    """К сообщению о мёртвой сессии цепляется кнопка входа: одно нажатие."""
+
+    def test_button_opens_the_login(self) -> None:
+        from sales.bot import login_markup
+
+        markup = login_markup(None)
+        button = markup.inline_keyboard[0][0]
+
+        self.assertEqual(button.callback_data, "a:login")
+        self.assertIn("Войти", button.text)
 
 
 class LockTakenOnceTest(unittest.TestCase):
