@@ -184,3 +184,20 @@ class LoginKeepsProcessAliveTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShutdownOrderTest(unittest.TestCase):
+    """Сперва закрываем ключ, потом отпускаем метку — иначе два IP на ключе."""
+
+    def test_disconnect_comes_before_the_lock_release(self) -> None:
+        source = (Path(__file__).resolve().parents[1] / "main.py").read_text()
+        finally_block = source.split("        finally:\n", 1)[1][:900]
+
+        self.assertLess(
+            finally_block.index("userbot.disconnect()"),
+            finally_block.index("session_lock.release()"),
+        )
+
+    def test_sigterm_is_handled(self) -> None:
+        source = (Path(__file__).resolve().parents[1] / "main.py").read_text()
+        self.assertIn("signal.SIGTERM", source)

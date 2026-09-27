@@ -98,3 +98,35 @@ class WatchdogTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WatchdogReconnectTest(unittest.TestCase):
+    """С событием сторож не роняет процесс, а зовёт переподключение."""
+
+    def test_stuck_round_asks_for_a_reconnect(self) -> None:
+        market = SimpleNamespace(
+            round_done=5, last_round_at=0.0,
+            round_started_at=monotonic() - main.STUCK_MINUTES * 60 * 2,
+        )
+        notifier = FakeNotifier()
+        calls = {"n": 0}
+        original = asyncio.sleep
+
+        async def fast_sleep(_seconds):
+            calls["n"] += 1
+            if calls["n"] > 3:
+                raise asyncio.CancelledError
+
+        async def go():
+            dead = asyncio.Event()
+            await main._watchdog(market, notifier, FakeEmoji(), dead)
+            return dead.is_set()
+
+        asyncio.sleep = fast_sleep
+        try:
+            woken = asyncio.run(go())
+        finally:
+            asyncio.sleep = original
+
+        self.assertTrue(woken, "переподключение запрошено")
+        self.assertIn("переподключаюсь", notifier.texts[0])

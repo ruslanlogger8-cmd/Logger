@@ -26,7 +26,7 @@ logging.basicConfig(
 logger = logging.getLogger("main")
 
 # Метка сборки: по ней в логе и в чате видно, какой код реально задеплоен
-VERSION = "27.09 v107 (повтор подарка через полчаса: потолок снят)"
+VERSION = "27.09 v108 (сессия бережётся при редеплое, зависание — переподключение)"
 
 
 # Проверки при старте шлют сообщения в чат. При перезапуске раз в минуту это
@@ -110,9 +110,10 @@ async def run() -> None:
         # контейнера и вход в аккаунт занимают минуты, а бот, админка и
         # заявки должны отвечать сразу. Раньше всё это ждало на старте —
         # и логгер выглядел спящим
-        owner_checker = None
-        userbot = None
         session_lock = None
+        # Живой юзербот, поднятый в фоне: при остановке его закрываем раньше,
+        # чем отпускаем метку, иначе новый контейнер подключится поверх
+        live: dict = {}
         if config.owner_filter or config.market_mode:
             from session_lock import SessionLock
 
@@ -138,31 +139,11 @@ async def run() -> None:
             )
             await _check_topics(notifier, profiles, config, emoji)
 
-        floor_prices = None
-        needs_floor = (
-            config.min_floor_ton > 0
-            or config.min_floor_stars > 0
-            or any(p.min_floor_ton > 0 for p in profiles)
-            # Темы по настоящей цене падают на флор, когда оценки у лота нет
-            or any(p.wants_value_ton() for p in profiles)
-        )
-        if userbot is not None and needs_floor:
-            from floor_price import FloorPrices
-
-            floor_prices = FloorPrices(userbot, config.stars_per_ton)
-            await floor_prices.load_catalog()
-
-        if userbot is None:
-            owner_checker = None
-
         # Пары «имя — как запустить»: упавшую работу поднимаем заново, а не
         # роняем весь логгер из-за одной
         jobs: list[tuple[str, object]] = []
-        market = None
         if config.upgrades_mode:
-            watcher = GiftWatcher(
-                config, client, storage, notifier, owner_checker, floor_prices
-            )
+            watcher = GiftWatcher(config, client, storage, notifier, None, None)
             jobs.append(("апгрейды", watcher.run))
 
         sales = None
@@ -183,7 +164,8 @@ async def run() -> None:
             jobs.append((
                 "подключение userbot",
                 lambda: _bring_up_userbot(
-                    config, storage, notifier, emoji, profiles, sales, session_lock
+                    config, storage, notifier, emoji, profiles, sales, session_lock,
+                    live,
                 ),
             ))
 
@@ -192,15 +174,21 @@ async def run() -> None:
                 _supervise(name, factory, notifier, emoji) for name, factory in jobs
             ))
         finally:
-            storage.close()
+            # Порядок важен: сперва закрываем ключ, потом отпускаем метку.
+            # Наоборот — и новый контейнер успеет подключиться, пока старый
+            # ещё держит соединение: два IP на одном ключе, сессия отозвана
+            userbot = live.get("userbot")
             if userbot is not None:
-                await userbot.disconnect()
+                with suppress(Exception):
+                    await asyncio.wait_for(userbot.disconnect(), timeout=10)
+            storage.close()
             if session_lock is not None:
                 await session_lock.release()
 
 
 def _market_jobs(
     userbot, config, storage, notifier, emoji, owner_checker, floor_prices, profiles,
+    dead=None,
 ):
     """Обход маркета со всей обвязкой: очередь, сторож, отчёты."""
     from dispatcher import SendQueue
@@ -214,7 +202,7 @@ def _market_jobs(
     jobs = [
         ("очередь отправки", send_queue.run),
         ("обход маркета", market.run),
-        ("сторож обхода", lambda: _watchdog(market, notifier, emoji)),
+        ("сторож обхода", lambda: _watchdog(market, notifier, emoji, dead)),
     ]
     if config.heartbeat_minutes > 0:
         jobs.append(("отчёты", lambda: _heartbeat(market, notifier, emoji, config)))
@@ -225,7 +213,7 @@ SESSION_WAIT_INTERVAL = 20
 
 
 async def _bring_up_userbot(
-    config, storage, notifier, emoji, profiles, sales, session_lock=None
+    config, storage, notifier, emoji, profiles, sales, session_lock=None, live=None
 ):
     """Поднять юзербот и обход — в стороне от старта.
 
@@ -269,6 +257,8 @@ async def _bring_up_userbot(
             await asyncio.sleep(SESSION_WAIT_INTERVAL)
 
         told = ""
+        if live is not None:
+            live["userbot"] = userbot
         dead = asyncio.Event()
         tasks = await _start_market(
             userbot, config, storage, notifier, emoji, profiles, sales, dead
@@ -277,13 +267,17 @@ async def _bring_up_userbot(
         # Пока сессия жива, делать тут нечего. Умерла — гасим обход и идём
         # искать живую строку: процесс при этом не умирает, бот отвечает
         await dead.wait()
-        logger.warning("Сессия умерла — поднимаю обход на другой строке")
+        logger.warning("Обход встал — переподключаю юзербот")
         for task in tasks:
             task.cancel()
         with suppress(Exception):
             await userbot.disconnect()
+        if live is not None:
+            live.pop("userbot", None)
         if sales is not None:
+            # Мёртвый клиент боту не нужен: ни для поиска по нику, ни для панели
             sales.attach_market(None)
+            sales.attach_resolver(None)
         await asyncio.sleep(SESSION_WAIT_INTERVAL)
 
 
@@ -311,7 +305,7 @@ async def _start_market(
 
     market, jobs = _market_jobs(
         userbot, config, storage, notifier, emoji, owner_checker,
-        floor_prices, profiles,
+        floor_prices, profiles, dead,
     )
     if sales is not None:
         # Искать людей по @нику умеет только userbot — боту Telegram нельзя
@@ -399,6 +393,12 @@ async def _try_sessions(config, strings):
         logger.warning("Строка №%s: %s", index, problem)
         with suppress(Exception):
             await userbot.disconnect()
+        if "отозван" in problem or "не авторизован" in problem:
+            # Такую строку уже не оживить: убираем с диска, чтобы не долбить
+            # Telegram ею каждые двадцать секунд (переменную не трогаем)
+            from sales.session_setup import drop
+
+            drop(config.db_path, raw)
     return None, problem or "строка не подошла"
 
 
@@ -550,7 +550,7 @@ STUCK_MINUTES = 45
 WATCHDOG_INTERVAL = 300
 
 
-async def _watchdog(market, notifier, emoji) -> None:
+async def _watchdog(market, notifier, emoji, dead=None) -> None:
     """Обход встал — перезапускаемся, а не стоим до утра.
 
     Круг ограничен по времени, но зависнуть можно и внутри одного запроса:
@@ -585,8 +585,12 @@ async def _watchdog(market, notifier, emoji) -> None:
         with suppress(Exception):
             await notifier.send_text(
                 f"{emoji.render('warn')} Обход завис на {idle:.0f} мин — "
-                "перезапускаюсь сам. Логи вернутся через минуту."
+                "переподключаюсь сам. Логи вернутся через минуту."
             )
+        if dead is not None:
+            # Переподключаем юзербот на той же строке: процесс не трогаем
+            dead.set()
+            return
         raise SystemExit(1)
 
 
@@ -791,9 +795,28 @@ def _startup_text(config, emoji=None, counts=None) -> str:
     return text
 
 
+async def _run_until_stopped() -> None:
+    """Запуск с аккуратной остановкой по SIGTERM.
+
+    Хостинг при редеплое шлёт SIGTERM. Без обработчика процесс обрывается на
+    полуслове: метка сессии остаётся и новый контейнер ждёт лишние полминуты.
+    С обработчиком срабатывает finally — ключ закрывается, метка снимается.
+    """
+    import signal
+
+    task = asyncio.current_task()
+    loop = asyncio.get_running_loop()
+    with suppress(NotImplementedError, RuntimeError):
+        loop.add_signal_handler(signal.SIGTERM, task.cancel)
+    try:
+        await run()
+    except asyncio.CancelledError:
+        logger.info("Остановка по сигналу хостинга")
+
+
 def main() -> None:
     try:
-        asyncio.run(run())
+        asyncio.run(_run_until_stopped())
     except KeyboardInterrupt:
         logger.info("Остановлено")
     except RuntimeError as exc:
