@@ -401,8 +401,9 @@ class ProfileRoutingTest(unittest.TestCase):
             # Всё остальное снято: каждый лишний фильтр резал поток
             self.assertTrue(topic.no_traders, f"{topic.name}: трейдеров не берём")
             self.assertFalse(topic.first_sale, topic.name)
-            # Язык продавца поток резал, а толку не давал: снято
-            self.assertFalse(topic.russian_only, topic.name)
+            # Русский продавец: хоть одна кириллическая буква в нике, имени,
+            # фамилии или «о себе» — либо русское имя транслитом
+            self.assertTrue(topic.russian_only, topic.name)
             # Платные сообщения вернули: писать тому, кто берёт звёзды за
             # каждое сообщение, всё равно никто не станет
             self.assertTrue(topic.free_messages, topic.name)
