@@ -80,6 +80,7 @@ class SalesBot:
         self.awaiting_text: set[int] = set()  # кто меняет текст продавцу
         self.awaiting_ad: set[int] = set()    # кто прислал оплату и пишет рекламу
         self.awaiting_team: set[int] = set()  # кто пишет заявку в тиму
+        self.awaiting_deal: set[int] = set()  # админ вводит ник продавца, который продал
         # Вход в аккаунт логгера прямо из бота: id админа -> шаг входа
         self.pending_login: dict[int, dict] = {}
         # Кто выполняет задание: id -> выбранный уровень (task:week и прочие)
@@ -2080,6 +2081,7 @@ async def _save_pitch(message: Message, sales: SalesBot, raw: str) -> None:
 
 def admin_keyboard(sales: "SalesBot") -> dict:
     return {"inline_keyboard": [
+        [_button(sales, "party", "Отметить сделку", callback_data="a:deal")],
         [
             _button(sales, "stats", "Статистика", callback_data="a:stats"),
             _button(sales, "users", "Подписчики", callback_data="a:users"),
@@ -2124,6 +2126,94 @@ async def admin_panel(message: Message, sales: SalesBot) -> None:
         message.answer, sales,
         f"{badge(sales, 'admin')} <b>Панель управления</b>",
         admin_keyboard(sales),
+    )
+
+
+@router.callback_query(F.data == "a:deal")
+async def admin_deal(callback: CallbackQuery, sales: SalesBot) -> None:
+    """Отметить успешную сделку: хозяин пишет ник продавца, который продал."""
+    if not sales.is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    sales.awaiting_deal.add(callback.from_user.id)
+    lines = [
+        f"{badge(sales, 'party')} <b>Успешная сделка</b>\n",
+        f"{badge(sales, 'note')} Пришли ник продавца, который продал: "
+        "<code>@nick</code>. Можно несколько через пробел.\n",
+        f"{badge(sales, 'stats')} Сделок всего: <b>{sales.store.deals_count()}</b>, "
+        f"за сутки: {sales.store.deals_count(24)}",
+    ]
+    recent = sales.store.deals(limit=5)
+    if recent:
+        lines.append("")
+        for row in recent:
+            stamp = (row["created_at"] or "")[5:16].replace("T", " ")
+            lines.append(f"{badge(sales, 'ok')} {stamp} @{html.escape(row['seller'])}")
+    await _reply(
+        callback.message.edit_text, sales, "\n".join(lines),
+        {"inline_keyboard": [[
+            _button(sales, "back", "Готово", callback_data="a:menu")
+        ]]},
+    )
+    await callback.answer()
+
+
+def _seller_lots(sales: "SalesBot", nick: str) -> list[str]:
+    """Лоты этого продавца, которые логгер показывал."""
+    try:
+        rows = sales.claims.conn.execute(
+            "SELECT slug FROM lot_signals WHERE lower(seller) = ?", (nick,)
+        ).fetchall()
+    except Exception:  # таблицы ещё нет — логгер ничего не показывал
+        return []
+    return [row["slug"] for row in rows]
+
+
+async def _save_deals(message: Message, sales: SalesBot, raw: str) -> None:
+    """Ники продавцов — в сделки, их лоты — в отметки «продал» для оценки."""
+    nicks = [
+        part.strip().lstrip("@").lower()
+        for part in re.split(r"[\s,]+", raw or "")
+        if part.strip().lstrip("@")
+    ]
+    if not nicks:
+        await message.answer(
+            f"{badge(sales, 'warn')} Пришли ник: <code>@nick</code>",
+            parse_mode="HTML",
+        )
+        return
+
+    lines = []
+    for nick in nicks:
+        lots = _seller_lots(sales, nick)
+        for slug in lots:
+            # Оценка шансов учится на этих отметках: похожих продавцов
+            # логгер начнёт ставить в очередь первыми
+            sales.claims.mark_outcome(slug, message.from_user.id, "sold")
+        total = sales.store.add_deal(nick, message.from_user.id, len(lots))
+        sales.store.save_event(
+            message.from_user.id, "deal", f"продал: @{nick}",
+            message.from_user.username or "",
+        )
+        where = (
+            f"лотов из логов: {len(lots)}" if lots
+            else "в логах его не было — записал только сделку"
+        )
+        again = f", сделок с ним: {total}" if total > 1 else ""
+        lines.append(
+            f"{badge(sales, 'ok')} @{html.escape(nick)} — {where}{again}"
+        )
+
+    await _reply(
+        message.answer, sales,
+        f"{badge(sales, 'party')} <b>Записал</b>\n\n" + "\n".join(lines)
+        + f"\n\n{badge(sales, 'stats')} Сделок всего: "
+        f"<b>{sales.store.deals_count()}</b>\n"
+        f"{badge(sales, 'info')} Можешь сразу прислать следующий ник.",
+        {"inline_keyboard": [[
+            _button(sales, "back", "Готово", callback_data="a:menu")
+        ]]},
     )
 
 
@@ -3560,6 +3650,7 @@ async def admin_menu(callback: CallbackQuery, sales: SalesBot) -> None:
         return
 
     sales.awaiting_admin.pop(callback.from_user.id, None)
+    sales.awaiting_deal.discard(callback.from_user.id)
     sales.pending_grant.pop(callback.from_user.id, None)
     sales.pending_vip.pop(callback.from_user.id, None)
     await _reply(
@@ -4187,6 +4278,10 @@ async def text_input(message: Message, sales: SalesBot) -> None:
 
     if user_id in sales.awaiting_task:
         await _save_task_proof(message, sales, message.text or raw)
+        return
+
+    if user_id in sales.awaiting_deal and sales.is_admin(user_id):
+        await _save_deals(message, sales, raw)
         return
 
     if user_id in sales.awaiting_team:

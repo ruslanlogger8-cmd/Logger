@@ -99,6 +99,18 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_events_user ON events(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind, created_at);
 
+-- Успешные сделки: хозяин отмечает ник продавца, который продал. По ним
+-- логгер учится, какие продавцы реально отдают подарки
+CREATE TABLE IF NOT EXISTS deals (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    seller     TEXT NOT NULL,             -- ник без @, в нижнем регистре
+    marked_by  INTEGER NOT NULL,
+    lots       INTEGER NOT NULL DEFAULT 0,  -- сколько его лотов нашлось в логах
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_deals_seller ON deals(seller);
+
 -- Чего ждём от человека: он нажал кнопку и пишет ответ. Раньше это жило
 -- только в памяти, и перезапуск бота превращал ответ в молчание
 CREATE TABLE IF NOT EXISTS pending (
@@ -631,6 +643,38 @@ class SalesStore:
             (user_id,),
         ).fetchone()
         return _to_task(row) if row else None
+
+    # --- успешные сделки ---
+
+    def add_deal(self, seller: str, marked_by: int, lots: int = 0) -> int:
+        """Записать сделку. Отдаём, сколько сделок с этим ником всего."""
+        seller = seller.strip().lstrip("@").lower()
+        self.conn.execute(
+            "INSERT INTO deals(seller, marked_by, lots, created_at) VALUES (?,?,?,?)",
+            (seller, marked_by, lots, _iso(_utcnow())),
+        )
+        self.conn.commit()
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM deals WHERE seller = ?", (seller,)
+        ).fetchone()
+        return row["n"] if row else 1
+
+    def deals(self, limit: int = 20) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM deals ORDER BY created_at DESC, id DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def deals_count(self, hours: int = 0) -> int:
+        """Сколько сделок всего или за последние часы."""
+        if hours > 0:
+            since = _iso(_utcnow() - timedelta(hours=hours))
+            row = self.conn.execute(
+                "SELECT COUNT(*) AS n FROM deals WHERE created_at > ?", (since,)
+            ).fetchone()
+        else:
+            row = self.conn.execute("SELECT COUNT(*) AS n FROM deals").fetchone()
+        return row["n"] if row else 0
 
     # --- журнал: что человек делал в боте ---
 
