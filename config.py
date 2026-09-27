@@ -201,9 +201,10 @@ def load_config() -> Config:
         # не теряется: его обходит следующий круг
         market_round_minutes=float(os.environ.get("MARKET_ROUND_MINUTES", 6)),
         # Через сколько часов тот же подарок снова можно показать в теме.
-        # Навсегда (0) оказалось слишком: ходовых моделей на маркете десяток,
-        # и темы выдыхались за вечер. Шесть часов — и не спам, и лента живая
-        gift_repeat_hours=float(os.environ.get("GIFT_REPEAT_HOURS", 6)),
+        # Шесть часов упирались в потолок: ходовых моделей десяток, и тема
+        # физически не могла отдать больше трёх карточек в час. Полчаса
+        # держат ленту от одинаковых подряд, но поток не режут
+        gift_repeat_hours=float(os.environ.get("GIFT_REPEAT_HOURS", 0.5)),
         # Темп выдачи карточек: сколько штук и как часто
         send_batch=int(os.environ.get("SEND_BATCH", 10)),
         send_interval=float(os.environ.get("SEND_INTERVAL", 5)),
