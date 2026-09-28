@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sys
 from contextlib import suppress
 from pathlib import Path
@@ -234,6 +235,14 @@ async def _bring_up_userbot(
         )
         await asyncio.sleep(config.startup_delay)
 
+    if os.environ.get("LOGOUT_SESSIONS", "").strip() not in ("", "0"):
+        # Хозяина выкинуло с телефона, а код входа Telegram шлёт на сеанс
+        # логгера. Закрываем сеансы логгера — код пойдёт по SMS. Обход не
+        # поднимаем, пока переменную не уберут
+        closed = await _logout_all(config)
+        logger.warning("LOGOUT_SESSIONS: закрыл сеансов логгера: %s", closed)
+        return
+
     told = ""
     while True:
         userbot = None
@@ -357,6 +366,30 @@ async def _tell_admins(sales, config, notifier, text: str, login: bool = False):
     if not sent:
         with suppress(Exception):
             await notifier.send_text(text)
+
+
+async def _logout_all(config) -> int:
+    """Выйти из аккаунта всеми строками логгера и стереть их с диска."""
+    from telethon import TelegramClient
+    from telethon.sessions import StringSession
+
+    from sales.session_setup import drop, sessions_for
+
+    closed = 0
+    for raw in sessions_for(config):
+        client = TelegramClient(StringSession(raw), config.api_id, config.api_hash)
+        try:
+            await asyncio.wait_for(client.connect(), timeout=30)
+            if await client.is_user_authorized():
+                await client.log_out()
+                closed += 1
+        except Exception as exc:
+            logger.warning("Сеанс не закрыл: %s", exc)
+        finally:
+            with suppress(Exception):
+                await client.disconnect()
+        drop(config.db_path, raw)
+    return closed
 
 
 async def _try_sessions(config, strings):
