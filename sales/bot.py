@@ -2655,6 +2655,51 @@ async def _login_done(message: Message, sales: SalesBot, client) -> None:
     # таких «падений» он переставал поднимать логгер, и бот замолкал совсем
 
 
+@router.message(Command("logout"))
+async def logout_command(message: Message, sales: SalesBot) -> None:
+    """Закрыть сеансы логгера в аккаунте.
+
+    Когда хозяина выкидывает с телефона, Telegram шлёт код входа на другое
+    устройство — на сеанс логгера, куда хозяину не заглянуть. Закрыли сеансы
+    логгера — других устройств нет, и код приходит по SMS.
+    """
+    if not sales.is_admin(message.from_user.id):
+        return
+    from sales.session_setup import drop, sessions_for
+
+    closed = 0
+    live = sales.resolver
+    if live is not None:
+        with suppress(Exception):
+            await live.log_out()
+            closed += 1
+    sales.attach_resolver(None)
+    sales.attach_market(None)
+
+    for raw in sessions_for(sales.config):
+        with suppress(Exception):
+            from telethon import TelegramClient
+            from telethon.sessions import StringSession
+
+            client = TelegramClient(
+                StringSession(raw), sales.config.api_id, sales.config.api_hash
+            )
+            await asyncio.wait_for(client.connect(), timeout=30)
+            if await client.is_user_authorized():
+                await client.log_out()
+                closed += 1
+            else:
+                await client.disconnect()
+        drop(sales.config.db_path, raw)
+
+    await message.answer(
+        f"{badge(sales, 'ok')} Сеансов логгера закрыто: {closed}\n\n"
+        f"{badge(sales, 'info')} Входи на телефоне — код придёт по SMS. "
+        "Логгер включишь потом через /session.",
+        parse_mode="HTML",
+    )
+
+
 @router.message(Command("session"))
 async def session_command(message: Message, sales: SalesBot) -> None:
     """Короткий путь ко входу, когда панель открывать некогда."""
