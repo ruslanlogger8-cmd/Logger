@@ -395,7 +395,7 @@ class ProfileRoutingTest(unittest.TestCase):
         picky = [p for p in profiles if not p.stale]
 
         for topic in picky:
-            self.assertEqual(topic.owner_gifts_range, (1, 5), topic.name)
+            self.assertEqual(topic.owner_gifts_range, (1, 3), topic.name)
             self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
             self.assertTrue(topic.only_stars, f"{topic.name}: за TON не покупаем")
             # Всё остальное снято: каждый лишний фильтр резал поток

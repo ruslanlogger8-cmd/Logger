@@ -187,7 +187,7 @@ class RepoConfigTest(unittest.TestCase):
         for topic in profiles:
             self.assertTrue(topic.only_stars, topic.name)
             self.assertTrue(topic.russian_only, f"{topic.name}: только русские")
-            self.assertEqual(topic.owner_gifts_range, (1, 5), topic.name)
+            self.assertEqual(topic.owner_gifts_range, (1, 3), topic.name)
             self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
             # Остальное сняли — поток важнее. Повтор продавца режется и без
             # флага, поэтому темам он больше не нужен
