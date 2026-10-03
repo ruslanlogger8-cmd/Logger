@@ -403,7 +403,7 @@ class ProfileRoutingTest(unittest.TestCase):
             self.assertFalse(topic.first_sale, topic.name)
             # Русский продавец: хоть одна кириллическая буква в нике, имени,
             # фамилии или «о себе» — либо русское имя транслитом
-            self.assertTrue(topic.russian_only, topic.name)
+            self.assertFalse(topic.russian_only, topic.name)
             # Платные сообщения вернули: писать тому, кто берёт звёзды за
             # каждое сообщение, всё равно никто не станет
             self.assertTrue(topic.free_messages, topic.name)

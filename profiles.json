@@ -17,8 +17,7 @@
       3
     ],
     "no_traders": true,
-    "free_messages": true,
-    "russian_only": true
+    "free_messages": true
   },
   {
     "name": "1 – 5 TON",
@@ -41,8 +40,7 @@
       5
     ],
     "no_traders": true,
-    "free_messages": true,
-    "russian_only": true
+    "free_messages": true
   },
   {
     "name": "5 – 10 TON",
@@ -65,8 +63,7 @@
       10
     ],
     "no_traders": true,
-    "free_messages": true,
-    "russian_only": true
+    "free_messages": true
   },
   {
     "name": "10 – 20 TON",
@@ -89,6 +86,6 @@
     ],
     "no_traders": true,
     "free_messages": true,
-    "russian_only": true
+    "vip_free": true
   }
 ]
