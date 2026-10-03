@@ -399,7 +399,7 @@ class ProfileRoutingTest(unittest.TestCase):
             self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
             self.assertTrue(topic.only_stars, f"{topic.name}: за TON не покупаем")
             # Всё остальное снято: каждый лишний фильтр резал поток
-            self.assertTrue(topic.no_traders, f"{topic.name}: трейдеров не берём")
+            self.assertFalse(topic.no_traders, topic.name)
             self.assertFalse(topic.first_sale, topic.name)
             # Русский продавец: хоть одна кириллическая буква в нике, имени,
             # фамилии или «о себе» — либо русское имя транслитом

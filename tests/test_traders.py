@@ -110,7 +110,7 @@ class FilterTest(unittest.TestCase):
         """Продавец, объявивший себя скупщиком, цены знает — такие не нужны."""
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
         for topic in profiles:
-            self.assertTrue(topic.no_traders, topic.name)
+            self.assertFalse(topic.no_traders, topic.name)
 
 
 

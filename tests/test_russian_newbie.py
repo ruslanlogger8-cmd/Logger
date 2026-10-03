@@ -192,7 +192,7 @@ class RepoConfigTest(unittest.TestCase):
             # Остальное сняли — поток важнее. Повтор продавца режется и без
             # флага, поэтому темам он больше не нужен
             self.assertTrue(topic.free_messages, f"{topic.name}: писать бесплатно")
-            self.assertTrue(topic.no_traders, topic.name)
+            self.assertFalse(topic.no_traders, topic.name)
             self.assertFalse(topic.first_sale, topic.name)
             self.assertFalse(topic.new_seller, topic.name)
             self.assertFalse(topic.unique_gift, topic.name)
