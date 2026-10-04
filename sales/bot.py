@@ -968,7 +968,9 @@ def test_text(sales: "SalesBot") -> str:
 
 
 @router.message(Command("test"))
+@router.message(F.text.lower().in_({"тест", "test"}))
 async def test_command(message: Message, sales: SalesBot) -> None:
+    """И /test, и просто «тест» — в личке и в группе, где бот админ."""
     await message.answer(test_text(sales), parse_mode="HTML")
 
 

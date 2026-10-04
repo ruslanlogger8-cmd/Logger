@@ -84,3 +84,37 @@ class ButtonTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlainWordTest(unittest.TestCase):
+    def test_plain_word_reaches_the_test_handler(self):
+        """«тест» без слэша не должен падать в общий обработчик текста."""
+        from sales import bot
+        from aiogram.types import Chat, Message, User
+
+        def handler_for(text):
+            message = Message(
+                message_id=1, date=NOW, text=text,
+                chat=Chat(id=1, type="private"),
+                from_user=User(id=1, is_bot=False, first_name="a"),
+            )
+            for handler in bot.router.message.handlers:
+                if all(_passes(f, message) for f in handler.filters):
+                    return handler.callback.__name__
+            return None
+
+        for word in ("тест", "Тест", "ТЕСТ", "test"):
+            self.assertEqual(handler_for(word), "test_command", word)
+        self.assertEqual(handler_for("привет"), "text_input")
+
+
+def _passes(flt, message):
+    """Фильтры команд просят бота; обычное слово ими и так не ловится."""
+    import asyncio
+    try:
+        result = flt.callback(message)
+    except TypeError:
+        return False
+    if asyncio.iscoroutine(result):
+        result = asyncio.run(result)
+    return bool(result)
