@@ -189,11 +189,11 @@ class RepoConfigTest(unittest.TestCase):
             self.assertFalse(topic.russian_only, topic.name)
             self.assertEqual(topic.owner_gifts_range, (1, 3), topic.name)
             self.assertEqual(topic.owner_level_range, (0, 1), topic.name)
-            # Остальное сняли — поток важнее. Повтор продавца режется и без
-            # флага, поэтому темам он больше не нужен
+            # Скупщик знает цены и не уступит, а второй лот того же продавца
+            # обычно уже по рынку — без этих двух поток шире, но пустой
             self.assertTrue(topic.free_messages, f"{topic.name}: писать бесплатно")
-            self.assertFalse(topic.no_traders, topic.name)
-            self.assertFalse(topic.first_sale, topic.name)
+            self.assertTrue(topic.no_traders, topic.name)
+            self.assertTrue(topic.first_sale, topic.name)
             self.assertFalse(topic.new_seller, topic.name)
             self.assertFalse(topic.unique_gift, topic.name)
 

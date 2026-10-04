@@ -16,7 +16,9 @@
       1,
       3
     ],
-    "free_messages": true
+    "free_messages": true,
+    "first_sale": true,
+    "no_traders": true
   },
   {
     "name": "1 – 5 TON",
@@ -38,7 +40,9 @@
       1,
       5
     ],
-    "free_messages": true
+    "free_messages": true,
+    "first_sale": true,
+    "no_traders": true
   },
   {
     "name": "5 – 10 TON",
@@ -60,7 +64,9 @@
       5,
       10
     ],
-    "free_messages": true
+    "free_messages": true,
+    "first_sale": true,
+    "no_traders": true
   },
   {
     "name": "10 – 20 TON",
@@ -82,6 +88,8 @@
       20
     ],
     "free_messages": true,
-    "vip_free": true
+    "vip_free": true,
+    "first_sale": true,
+    "no_traders": true
   }
 ]
