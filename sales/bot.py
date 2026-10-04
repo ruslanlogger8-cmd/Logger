@@ -764,6 +764,7 @@ def tariffs_keyboard(tariffs: list[Tariff], sales: "SalesBot" = None) -> dict:
     rows.append([_button(sales, "note", "Мой текст", callback_data="text")])
     rows.append([_button(sales, "grant", "Вход за задание", callback_data="task")])
     rows.append([_button(sales, "messages", "Реклама в боте", callback_data="ads")])
+    rows.append([_button(sales, "ok", "Тест", callback_data="test")])
     return {"inline_keyboard": rows}
 
 
@@ -784,6 +785,7 @@ def menu_keyboard(sales: "SalesBot") -> dict:
             _button(sales, "grant", "Вход за задание", callback_data="task"),
             _button(sales, "messages", "Реклама", callback_data="ads"),
         ],
+        [_button(sales, "ok", "Тест", callback_data="test")],
     ]}
 
 
@@ -938,6 +940,42 @@ async def status(message: Message, sales: SalesBot) -> None:
             f"{badge(sales, 'warn')} Активной подписки нет. /start — оформить",
             parse_mode="HTML",
         )
+
+
+def test_text(sales: "SalesBot") -> str:
+    """Ответ на «Тест»: отвечает ли бот и крутится ли обход маркета."""
+    from sales.health import STALE_MINUTES, ago, check
+
+    health = check(sales.storage_path)
+    lines = [
+        f"{badge(sales, 'ok')} <b>Бот на связи — хост работает</b>",
+        "",
+        f"{badge(sales, 'search')} Последний лот с маркета: "
+        f"<b>{ago(health.minutes(health.last_found))}</b>",
+        f"{badge(sales, 'gift')} Последняя карточка в группу: "
+        f"<b>{ago(health.minutes(health.last_sent))}</b>",
+        "",
+    ]
+    if health.market_alive:
+        lines.append(f"{badge(sales, 'ok')} Логгер работает, переезжать не надо")
+    else:
+        lines.append(
+            f"{badge(sales, 'warn')} Маркет не опрашивается больше "
+            f"{STALE_MINUTES} мин — логгер встал. Перезапусти его на хосте; "
+            "если не поможет — переносить на другой хост"
+        )
+    return "\n".join(lines)
+
+
+@router.message(Command("test"))
+async def test_command(message: Message, sales: SalesBot) -> None:
+    await message.answer(test_text(sales), parse_mode="HTML")
+
+
+@router.callback_query(F.data == "test")
+async def test_button(callback: CallbackQuery, sales: SalesBot) -> None:
+    await callback.message.answer(test_text(sales), parse_mode="HTML")
+    await callback.answer()
 
 
 @router.callback_query(F.data == "back")
