@@ -223,92 +223,53 @@ class ProfileRoutingTest(unittest.TestCase):
 
         self.assertEqual([name for name, _ in self.notifier.sent], ["Все подряд"])
 
-    def test_value_ranges_do_not_overlap(self) -> None:
-        """Реальный конфиг: подарок попадает ровно в одну ценовую тему."""
+    def test_num_ranges_route_each_gift_to_one_topic(self) -> None:
+        """Реальный конфиг: подарок уходит в тему по номеру экземпляра."""
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
-        price_topics = {p.name for p in profiles if p.wants_value_ton()}
-        self.assertEqual(len(price_topics), 3)
+        num_topics = {p.name for p in profiles if p.min_num or p.max_num}
+        self.assertEqual(len(num_topics), 3)
 
-        class FakeFloors:
-            """Флор задаём лоту: по нему и считается настоящая цена подарка."""
-
-            def __init__(self) -> None:
-                self.stars = 0
-
-            async def floor_stars_by_id(self, gift_id):
-                return self.stars
-
-        floors = FakeFloors()
         # Каждый лот — свой продавец: одного и того же логгер показывает раз
         owners = {owner: (2, 1) for owner in (11, 12, 13, 14)}
         # Ник мужской: иначе лот заберёт тема «Девочки» — она первая
         nicks = {owner: f"ivan{owner}" for owner in owners}
         watcher = self._watcher(
-            profiles, floors=floors, checker=FakeOwnerChecker(owners, nicks)
+            profiles, checker=FakeOwnerChecker(owners, nicks)
         )
-        watcher.ton_rate.observe(1400, 10.0)  # курс 140 звёзд за TON
 
-        for index, (ton, expected) in enumerate((
-            (3.0, "1 – 5 TON"),
-            (7.0, "5 – 10 TON"),
-            (12.0, "10 – 20 TON"),
+        for index, (num, expected) in enumerate((
+            (300000, "# 100к – 500к"),
+            (75000, "# 50к – 100к"),
+            (15000, "# 10к – 20к"),
         )):
             self.notifier.sent.clear()
-            floors.stars = int(ton * 140)
             watcher._lots_by_owner.clear()
-            # Фон не чёрный, иначе лот заберёт тема чёрного фона — она первая
-            # Цена по флору, иначе лот срежет потолок «не дороже +30%»
             listing = _to_listing(
-                raw_gift(f"Gift-{index}", floors.stars, 11 + index, "Ivory"),
+                raw_gift(f"Gift-{num}", 280, 11 + index, "Ivory"),
                 gift_id=1,
             )
             asyncio.run(watcher._handle_profiles(listing))
-            hits = [n for n, _ in self.notifier.sent if n in price_topics]
-            self.assertEqual(hits, [expected], f"{ton} TON")
+            hits = [n for n, _ in self.notifier.sent if n in num_topics]
+            self.assertEqual(hits, [expected], f"#{num}")
 
-        # Верхняя граница жёсткая: дороже 20 TON ценовых тем нет
+        # Номер вне всех диапазонов — ни в одну тему по номеру
         self.notifier.sent.clear()
-        floors.stars = 140 * 40
         watcher._lots_by_owner.clear()
         asyncio.run(watcher._handle_profiles(
-            _to_listing(
-                raw_gift("Gift-99", int(floors.stars * 0.8), 14, "Ivory"), gift_id=1
-            )
+            _to_listing(raw_gift("Gift-700000", 280, 14, "Ivory"), gift_id=1)
         ))
         self.assertEqual(
-            [n for n, _ in self.notifier.sent if n in price_topics], []
+            [n for n, _ in self.notifier.sent if n in num_topics], []
         )
-
-    def test_topic_follows_the_estimate_not_the_market(self) -> None:
-        """Тему выбирает оценка подарка, а не ценник и не флор коллекции."""
-        from dataclasses import replace
-
-        profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
-
-        class FakeFloors:
-            async def floor_stars_by_id(self, gift_id):
-                return 9000  # коллекция дорогая — 64 TON при курсе 140
-
-        watcher = self._watcher(profiles, floors=FakeFloors())
-        watcher.ton_rate.observe(1400, 10.0)
-
-        # Коллекция дорогая, но сам подарок Telegram оценил в 3 TON, а просят
-        # за него 2 TON — тема выбирается по оценке, а не по флору
-        listing = replace(
-            _to_listing(raw_gift("Gift-77", 280, 3, "Ivory"), gift_id=1),
-            value_ton=3.0,
-        )
-        asyncio.run(watcher._handle_profiles(listing))
-        self.assertIn("1 – 5 TON", [name for name, _ in self.notifier.sent])
 
     def test_topics_point_at_the_right_threads(self) -> None:
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
         threads = {p.name: (p.chat_id, p.thread_id) for p in profiles}
         group = "-1004403025562"
         self.assertEqual(threads["Девочки"], (group, 138))
-        self.assertEqual(threads["1 – 5 TON"], (group, 3))
-        self.assertEqual(threads["5 – 10 TON"], (group, 4))
-        self.assertEqual(threads["10 – 20 TON"], (group, 5))
+        self.assertEqual(threads["# 100к – 500к"], (group, 3))
+        self.assertEqual(threads["# 50к – 100к"], (group, 4))
+        self.assertEqual(threads["# 10к – 20к"], (group, 5))
 
     def test_stale_topic_is_only_an_address(self) -> None:
         """Тема долгожителей не участвует в обычной раздаче.

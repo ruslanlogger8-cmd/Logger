@@ -26,7 +26,7 @@ class FlagTest(unittest.TestCase):
         """Дешёвые темы и Девочки VIP не забирает — они общие всегда."""
         profiles = load_profiles(Path(__file__).resolve().parents[1] / "profiles.json")
         free = [p.name for p in profiles if p.vip_free]
-        self.assertEqual(free, ["Девочки", "1 – 5 TON", "5 – 10 TON", "10 – 20 TON"])
+        self.assertEqual(free, ["Девочки", "# 100к – 500к", "# 50к – 100к", "# 10к – 20к"])
 
     def test_no_topic_goes_to_the_private_chat(self) -> None:
         """Личных тем в конфиге нет — всё уходит в группу."""
